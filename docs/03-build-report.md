@@ -113,6 +113,8 @@ WSLg components.
 
 ## Build outputs
 
+The paths below describe the default x64 build. See the [build instructions](../README.md#tag-releases) for ARM64 outputs and release assets.
+
 | Path | Contents |
 |---|---|
 | `build/rootfs/` | Staging tree for the component installs |

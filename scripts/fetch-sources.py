@@ -131,9 +131,6 @@ def obtain(entry, source_dir, check_hashes):
     selected_mirror = os.environ.get("DEBIAN_MIRROR") or "http://deb.debian.org/debian"
     methods = [("apt index", from_apt),
                ("selected mirror pool", lambda e, s: from_archive_url(e, s, pool_url(e, selected_mirror)))]
-    if not os.environ.get("DEBIAN_MIRROR"):
-        methods.append(("USTC mirror pool", lambda e, s: from_archive_url(
-            e, s, pool_url(e, "https://mirrors.ustc.edu.cn/debian"))))
     methods.append(("Debian Snapshot", lambda e, s: from_archive_url(e, s, e["snapshot_dsc_url"])))
     for label, method in methods:
         with tempfile.TemporaryDirectory(prefix=f".fetch-{package}-", dir=source_dir) as temp:
@@ -186,7 +183,8 @@ def main():
             dsc = source_dir / f"{entry['package']}_{entry['version']}.dsc"
             lines.append(f"{entry['package']} version={entry['version']} dsc_sha256={sha256(dsc)}")
         lines.append("wslg_upstream_revision=" + (ROOT / "third_party/wslg/SOURCE_REVISION").read_text().strip())
-        (artifact_dir / "sources.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        record = "sources_arm64.txt" if os.environ.get("WSLG_ARCH") == "arm64" else "sources.txt"
+        (artifact_dir / record).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

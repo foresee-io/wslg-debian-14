@@ -6,13 +6,12 @@ source "$(dirname "$0")/00-env.sh"
 # The staging tree is written by root inside the build container, so every
 # rootfs subdirectory is created inside the container below; only host-writable
 # output directories are created here.
-mkdir -p "$W/build/artifacts" "$W/build/rootfs" "$LOG"
+mkdir -p "$W/build/artifacts" "$ROOTFS" "$LOG"
 
-R=$W/build/rootfs
 WSLG_COMMIT=$(cat "$W/third_party/wslg/SOURCE_REVISION")
-log "assembling runtime config files into $R (inside container, root-owned tree)"
+log "assembling runtime config files into $ROOTFS (inside container, root-owned tree)"
 
-drun -w /src wslg-forky-build:env bash -lc '
+drun -w /src "$IMG" bash -lc '
 set -e
 R=/src/build/rootfs
 mkdir -p "$R/etc" "$R/home/wslg/.config" "$R/usr/share/icons/wsl"          "$R/usr/share/doc/pulseaudio" "$R/usr/share/doc/weston"          "$R/usr/share/doc/FreeRDP" "$R/usr/share/doc/mesa"
@@ -30,7 +29,7 @@ install -m 0644 /src/src/freerdp3-3.33.1+dfsg/LICENSE "$R/usr/share/doc/FreeRDP/
 cp -a /src/src/mesa-26.2.7/docs/. "$R/usr/share/doc/mesa/" 2>/dev/null || true
 {
     printf "WSLg: %s\n" "1.0.79-forky"
-    printf "Architecture: %s\n" "x86_64"
+    printf "Architecture: %s\n" "$(dpkg-architecture -qDEB_HOST_GNU_CPU)"
     printf "Built: %s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf "OS: %s\n" "Debian GNU/Linux 14 (forky)"
     printf "\n"
@@ -44,22 +43,22 @@ cp -a /src/src/mesa-26.2.7/docs/. "$R/usr/share/doc/mesa/" 2>/dev/null || true
 cat "$R/etc/versions.txt"
 '
 
-log "building runtime image (named build context: artifacts=$R)"
-docker build --network "$WSLG_DOCKER_NETWORK" -f "$W/docker/Dockerfile" \
+log "building runtime image (named build context: artifacts=$ROOTFS)"
+docker build --platform "$PLATFORM" --network "$WSLG_DOCKER_NETWORK" -f "$W/docker/Dockerfile" \
     --build-arg "DEBIAN_MIRROR=${DEBIAN_MIRROR:-}" \
     --build-arg "DEBIAN_SECURITY_MIRROR=${DEBIAN_SECURITY_MIRROR:-}" \
-    --build-context "artifacts=$R" \
+    --build-context "artifacts=$ROOTFS" \
     --target runtime \
     -t "$RUNTIME_IMG" "$W/docker" \
     2>&1 | tee "$LOG/$TS-runtime-image.log" | tail -20
 
-log "exporting container rootfs to build/artifacts/system_x64.tar"
-container=$(docker create "$RUNTIME_IMG")
-tmp_tar="$W/build/artifacts/.system_x64.tar.$$"
+log "exporting container rootfs to $ARTIFACT_BASE.tar"
+container=$(docker create --platform "$PLATFORM" "$RUNTIME_IMG")
+tmp_tar="$W/build/artifacts/.system_${artifact_arch}.tar.$$"
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -f "$tmp_tar"' EXIT
 docker export "$container" > "$tmp_tar"
-mv -f "$tmp_tar" "$W/build/artifacts/system_x64.tar"
+mv -f "$tmp_tar" "$ARTIFACT_BASE.tar"
 docker rm "$container" >/dev/null
 trap - EXIT
-ls -lh "$W/build/artifacts/system_x64.tar"
+ls -lh "$ARTIFACT_BASE.tar"
 log "runtime image done"

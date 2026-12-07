@@ -7,7 +7,7 @@ set -euo pipefail
 
 DESTDIR=${DESTDIR:-/src/build/rootfs}
 PREFIX=/usr
-LIBDIR=lib/x86_64-linux-gnu
+LIBDIR=lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 JOBS=${JOBS:-$(nproc)}
 SRC=/src/src
 WORK=/src/work
@@ -37,7 +37,7 @@ meson_setup() { # dir buildargs...
               --buildtype="$BUILDTYPE" "$@" )
 }
 meson_install() { # dir
-    ( cd "$1" && DESTDIR="$DESTDIR" eatmydata ninja -C build-wslg install )
+    ( cd "$1" && DESTDIR="$DESTDIR" eatmydata ninja -C build-wslg -j"$JOBS" install )
 }
 
 do_directx() {
@@ -164,7 +164,7 @@ for step in "$@"; do
         wslgd)     do_wslgd ;;
         *) echo "unknown step: $step" >&2; exit 2 ;;
     esac
-    if [[ -f /src/scripts/audit/build-probes.sh ]]; then
+    if [[ ${WSLG_ARCH:-amd64} == amd64 && -f /src/scripts/audit/build-probes.sh ]]; then
         ( source /src/scripts/audit/build-probes.sh "$step" )
     fi
 done

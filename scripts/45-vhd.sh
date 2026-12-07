@@ -3,8 +3,9 @@
 # by default; TAR2EXT4 remains an optional host-side converter override.
 set -euo pipefail
 source "$(dirname "$0")/00-env.sh"
-input=$(realpath -m -- "${1:-$W/build/artifacts/system_x64.tar}")
-output=$(realpath -m -- "${2:-$W/build/artifacts/system_x64.vhd}")
+export GODEBUG="${GODEBUG-netedns0=0}"
+input=$(realpath -m -- "${1:-$ARTIFACT_BASE.tar}")
+output=$(realpath -m -- "${2:-$ARTIFACT_BASE.vhd}")
 [[ -f $input ]] || { echo "missing runtime tar: $input" >&2; exit 2; }
 mkdir -p "$(dirname "$output")"
 if [[ -n ${TAR2EXT4:-} ]]; then
@@ -21,7 +22,7 @@ else
     case $input in "$W"/*) ;; *) echo "input must be inside $W" >&2; exit 2 ;; esac
     case $output in "$W"/*) ;; *) echo "output must be inside $W" >&2; exit 2 ;; esac
     mkdir -p "$W/cache/go" "$W/cache/go-build"
-    drun -w /src -e GOPATH=/src/cache/go -e GOCACHE=/src/cache/go-build \
+    drun -w /src -e GOPATH=/src/cache/go -e GOCACHE=/src/cache/go-build -e GODEBUG \
         -e "GOPROXY=${GOPROXY:-https://proxy.golang.org,direct}" \
         "$IMG" bash /src/scripts/in-container-vhd.sh \
         "/src/${input#"$W"/}" "/src/${output#"$W"/}"

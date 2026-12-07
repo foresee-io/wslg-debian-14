@@ -140,13 +140,13 @@ RUN eatmydata ldconfig
 # Prune components WSLg does not run inside the system distro (upstream does the
 # same with rpm -e): the systemd tool set and its private shared library, docs,
 # and package-manager leftovers.
-RUN rm -rf /usr/lib/systemd /usr/lib/x86_64-linux-gnu/systemd \
+RUN rm -rf /usr/lib/systemd /usr/lib/*-linux-gnu/systemd \
            /usr/bin/systemd-* /usr/bin/networkctl /usr/bin/varlinkctl \
            /usr/bin/busctl /usr/bin/loginctl /usr/bin/systemctl \
            /usr/bin/journalctl /usr/bin/systemd-analyze \
            /usr/bin/timedatectl /usr/bin/hostnamectl /usr/bin/localectl \
            /usr/bin/kernel-install \
-           /usr/lib/x86_64-linux-gnu/libsystemd-shared-*.so /usr/lib/tmpfiles.d
+           /usr/lib/*-linux-gnu/libsystemd-shared-*.so /usr/lib/tmpfiles.d
 
 # WSLg user, matching upstream's uid/gid.
 RUN useradd -u 1000 --create-home wslg \

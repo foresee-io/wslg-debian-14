@@ -12,8 +12,9 @@ The build uses five exact Debian component versions from
 `WSLG_VERIFY_SOURCE_CHECKSUMS=0` bypasses those comparisons without changing
 version selection. WSLGd and rdpapplist come from the [vendored WSLg revision](../third_party/wslg/SOURCE_REVISION).
 
-`build/artifacts/system_x64.tar` and `system_x64.vhd` are the release outputs.
-`build/artifacts/sources.txt` records the source inputs for each build.
+Local exports are written to `build/artifacts/`. The default x64 build produces
+`system_x64.vhd` and `WSLG_ARCH=arm64` produces `system_arm64.vhd`. Each has a
+corresponding tar export. Tag releases publish the two VHDs.
 The numbered scripts support incremental builds. `scripts/15-prepare-work.sh`
 regenerates `work/` from `src/`, `third_party/wslg/` and the ordered patches.
 

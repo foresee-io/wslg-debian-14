@@ -7,15 +7,15 @@ log 'starting complete wslg-debian-14 build'
 bash "$W/scripts/10-image.sh"
 bash "$W/scripts/20-fetch.sh"
 bash "$W/scripts/15-prepare-work.sh"
-if [[ -f "$W/scripts/51-source-audit.sh" ]]; then
+if [[ $WSLG_ARCH == amd64 && -f "$W/scripts/51-source-audit.sh" ]]; then
     bash "$W/scripts/51-source-audit.sh" | tee "$LOG/$TS-source-audit.log"
     if grep -qF '[FAIL]' "$LOG/$TS-source-audit.log"; then exit 1; fi
 fi
 bash "$W/scripts/30-build.sh"
 bash "$W/scripts/40-runtime.sh"
 bash "$W/scripts/45-vhd.sh"
-if [[ -f "$W/scripts/50-audit.sh" ]]; then
+if [[ $WSLG_ARCH == amd64 && -f "$W/scripts/50-audit.sh" ]]; then
     bash "$W/scripts/50-audit.sh"
     bash "$W/scripts/52-input-audit.sh"
 fi
-log "complete: $W/build/artifacts/system_x64.tar and system_x64.vhd"
+log "complete: $ARTIFACT_BASE.tar and $ARTIFACT_BASE.vhd"

@@ -8,11 +8,11 @@
 #   - the shared apt cache     (host: w/cache/apt) at /var/cache/apt
 #   - eata: every apt and build command runs under eatmydata
 source "$(dirname "$0")/00-env.sh"
-mkdir -p "$LOG" "$W/build/rootfs"
+mkdir -p "$LOG" "$ROOTFS"
 
-STEPS=${*:-"directx mesa pulseaudio freerdp rdpapplist weston wslgd"}
-log "building components: $STEPS"
-drun -w /src "$IMG" bash -lc "/src/scripts/in-container-build.sh $STEPS" \
+read -r -a steps <<< "${*:-directx mesa pulseaudio freerdp rdpapplist weston wslgd}"
+log "building components: ${steps[*]}"
+drun -w /src -e JOBS "$IMG" /src/scripts/in-container-build.sh "${steps[@]}" \
     2>&1 | tee "$LOG/$TS-build.log" | tail -40
 rc=${PIPESTATUS[0]}
 log "build exit=$rc"
