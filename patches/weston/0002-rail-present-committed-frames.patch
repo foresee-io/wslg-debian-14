@@ -1,0 +1,115 @@
+--- base/weston/libweston/pixman-renderer.c
++++ new/weston/libweston/pixman-renderer.c
+@@ -864,17 +864,18 @@
+ {
+ 	const pixman_format_code_t format = is_argb ? PIXMAN_a8r8g8b8 : PIXMAN_a8b8g8r8;
+ 	struct pixman_surface_state *ps = get_surface_state(surface);
++	struct weston_buffer *buffer = surface->buffer_ref.buffer;
+ 	pixman_image_t *out_buf;
+ 	pixman_transform_t transform;
+ 	double scale_x;
+ 	double scale_y;
+ 
+-	if (!ps->image) {
+-		struct weston_buffer *buffer = surface->buffer_ref.buffer;
+-
+-		/* HiDef-RAIL reads surfaces without ever painting them, so the
+-		 * paint-node attach path has not bound the SHM buffer yet. */
+-		if (!buffer)
++	/* A window on a RAIL-only output has no paint-node attach. Follow
++	 * the currently committed buffer on redraw as well as on first map.
++	 * Painted outputs keep the renderer snapshot for ordinary readback. */
++	if (!ps->image || ((!surface->output || !surface->output->ready) &&
++			   buffer != ps->buffer_ref.buffer)) {
++		if (!buffer || surface->buffer_ref.type != BUFFER_MAY_BE_ACCESSED)
+ 			return -1;
+ 		pixman_renderer_bind_buffer(surface, buffer);
+ 	}
+--- base/weston/libweston/backend-rdp/rdprail.c
++++ new/weston/libweston/backend-rdp/rdprail.c
+@@ -47,6 +47,7 @@
+ 
+ #include "libweston-internal.h"
+ #include "shared/xalloc.h"
++#include "shared/timespec-util.h"
+ 
+ #define RAIL_WINDOW_FULLSCREEN_STYLE (WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_GROUP | WS_TABSTOP)
+ #define RAIL_WINDOW_NORMAL_STYLE (RAIL_WINDOW_FULLSCREEN_STYLE | WS_THICKFRAME | WS_CAPTION)
+@@ -2089,6 +2090,7 @@
+ }
+ 
+ struct update_window_iter_data {
++	const struct timespec *frame_time;
+ 	uint32_t output_id;
+ 	uint32_t startedFrameId;
+ 	BOOL needEndFrame;
+@@ -3308,14 +3310,41 @@
+ 				  rail_state->isUpdatePending);
+ 		return;
+ 	}
+-	rdp_rail_update_window(surface, iter_data);
++	/* The desktop paint pass normally consumes surface damage and completes
++	 * wl_surface.frame. A RAIL-only output never enters that pass. */
++	if (!surface->output || surface->output->ready ||
++	    !weston_surface_is_mapped(surface)) {
++		rdp_rail_update_window(surface, iter_data);
++		return;
++	}
++
++	if (pixman_region32_not_empty(&surface->damage)) {
++		rdp_rail_schedule_update_window(NULL, surface);
++		pixman_region32_clear(&surface->damage);
++	}
++	if (rdp_rail_update_window(surface, iter_data) < 0)
++		return;
++
++	/* Only the refresh timer clocks clients. An idle update can run
++	 * immediately after a commit, including one requested by a callback. */
++	rail_state = surface->backend_state;
++	if (iter_data->frame_time && rail_state && rail_state->isFirstUpdateDone &&
++	    rail_state->showState != RDP_WINDOW_HIDE &&
++	    rail_state->showState != RDP_WINDOW_SHOW_MINIMIZED) {
++		struct wl_resource *cb, *next;
++		uint32_t msec = timespec_to_msec(iter_data->frame_time);
++		wl_resource_for_each_safe(cb, next, &surface->frame_callback_list) {
++			wl_callback_send_done(cb, msec);
++			wl_resource_destroy(cb);
++		}
++	}
+ }
+ 
+ static void
+-rdp_rail_update_all_windows(struct rdp_backend *b)
++rdp_rail_update_all_windows(struct rdp_backend *b, const struct timespec *frame_time)
+ {
+ 	RdpPeerContext *peer_ctx;
+-	struct update_window_iter_data iter_data = {};
++	struct update_window_iter_data iter_data = { .frame_time = frame_time };
+ 
+ 	if (!b->rdp_peer || !b->rdp_peer->context)
+ 		return;
+@@ -3359,12 +3388,14 @@
+ rdp_rail_update_timer_cb(void *data)
+ {
+ 	struct rdp_backend *b = data;
++	struct timespec now;
+ 
+ 	if (!b->rdp_peer || !b->rdp_peer->context) {
+ 		rdp_rail_stop_update_timer(b);
+ 		return 0;
+ 	}
+-	rdp_rail_update_all_windows(b);
++	weston_compositor_read_presentation_clock(b->compositor, &now);
++	rdp_rail_update_all_windows(b, &now);
+ 	if (b->rail_update_timer)
+ 		wl_event_source_timer_update(b->rail_update_timer,
+ 					     b->rail_update_timer_ms);
+@@ -3414,7 +3445,7 @@
+ 	struct rdp_backend *b = data;
+ 
+ 	b->rail_update_idle_source = NULL;
+-	rdp_rail_update_all_windows(b);
++	rdp_rail_update_all_windows(b, NULL);
+ }
+ 
+ void

@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "sources": [
+    {
+      "package": "directx-headers",
+      "version": "1.620.2-1",
+      "tree": "directx-headers-1.620.2",
+      "snapshot_dsc_url": "https://snapshot.debian.org/archive/debian/20261130T171858Z/pool/main/d/directx-headers/directx-headers_1.620.2-1.dsc",
+      "files": {
+        "directx-headers_1.620.2-1.dsc": "18f2e83fd0ff5f6d559102123435f9520a693e818b22d90ee7cf16eaf92ba0a3",
+        "directx-headers_1.620.2.orig.tar.gz": "2b916ef1be5db35313f56d60499274fed39db37b54a1f0befa8aa49041c14855",
+        "directx-headers_1.620.2-1.debian.tar.xz": "8ca39d0d1cc9c763ae8bed0b172221f1cd3ce9bff17ebb4a152bdf237382dde1"
+      }
+    },
+    {
+      "package": "mesa",
+      "version": "26.2.7-1",
+      "tree": "mesa-26.2.7",
+      "snapshot_dsc_url": "https://snapshot.debian.org/archive/debian/20261130T171858Z/pool/main/m/mesa/mesa_26.2.7-1.dsc",
+      "files": {
+        "mesa_26.2.7-1.dsc": "f5554ee24d28ad7ccc86ed54871f6f5b6e4cf7a4ce3f1fe62ae3eb213591b7ca",
+        "mesa_26.2.7.orig.tar.gz": "fcb23f366884373fcb9a457381058b5eda1426e2f7148203670ce1e6853963ec",
+        "mesa_26.2.7-1.debian.tar.xz": "fbabbe677fa3e901f625ff0c9a1fa17e11acf114129f19610f1476489424e7a9"
+      }
+    },
+    {
+      "package": "pulseaudio",
+      "version": "17.0+dfsg1-3",
+      "tree": "pulseaudio-17.0+dfsg1",
+      "snapshot_dsc_url": "https://snapshot.debian.org/archive/debian/20261130T171858Z/pool/main/p/pulseaudio/pulseaudio_17.0+dfsg1-3.dsc",
+      "files": {
+        "pulseaudio_17.0+dfsg1-3.dsc": "f42dfabc9ef205c5250c4486e92317cd475e4a3f16c454f7bba2f92671e46a0b",
+        "pulseaudio_17.0+dfsg1.orig.tar.xz": "24a25d3cf8fcede801f6b3d05ca6d22b0a43ad2f710a4fbf2ec251debc9cff5b",
+        "pulseaudio_17.0+dfsg1-3.debian.tar.xz": "c63ec1260570e315dca6e6d8a7e68a5ef742afc54f8e1d00b55c9115cc6d48c8"
+      }
+    },
+    {
+      "package": "freerdp3",
+      "version": "3.33.1+dfsg-3",
+      "tree": "freerdp3-3.33.1+dfsg",
+      "snapshot_dsc_url": "https://snapshot.debian.org/archive/debian/20261130T171858Z/pool/main/f/freerdp3/freerdp3_3.33.1+dfsg-3.dsc",
+      "files": {
+        "freerdp3_3.33.1+dfsg-3.dsc": "f5804ccedcb79ea6d10fa7c657ffe6d3ecd89fc167fc3c103619d8fcbdd52730",
+        "freerdp3_3.33.1+dfsg.orig.tar.xz": "e4733f8b7676896041927b0f47a0cecb347b9854ca649acb1ac23c4740951d12",
+        "freerdp3_3.33.1+dfsg-3.debian.tar.xz": "c658526e0eab8632eef2f6abbfd5e6c2cdd8eaba5b1a79942dcf0818d39a20a0"
+      }
+    },
+    {
+      "package": "weston",
+      "version": "16.0.2-1",
+      "tree": "weston-16.0.2",
+      "snapshot_dsc_url": "https://snapshot.debian.org/archive/debian/20261130T171858Z/pool/main/w/weston/weston_16.0.2-1.dsc",
+      "files": {
+        "weston_16.0.2-1.dsc": "b8d83ccd6ba23cfce7c4da8ba6aea93be2e48ffeb13c0a02012f2dccab9b21bb",
+        "weston_16.0.2.orig.tar.xz": "49dd87d18cb229384264d2f69cb5a51f14f61a111e9227bfedb91b3ca8c39643",
+        "weston_16.0.2.orig.tar.xz.asc": "2bc9b0e3e0b2c1c2c40f4cecfa7f009cfb61f79684275e42b568ad48a1789665",
+        "weston_16.0.2-1.debian.tar.xz": "72851ae5f9a0fc3243bd40f7eef4c3337a4b91e558c077391d17281072d87cf6"
+      }
+    }
+  ]
+}

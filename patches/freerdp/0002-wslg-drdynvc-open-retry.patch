@@ -1,0 +1,24 @@
+diff -ruN base-freerdp/libfreerdp/core/server.c new-freerdp2/libfreerdp/core/server.c
+--- base-freerdp/libfreerdp/core/server.c	2026-11-10 08:23:35.000000000 +0000
++++ new-freerdp2/libfreerdp/core/server.c	2026-12-02 04:32:01.028908524 +0000
+@@ -620,7 +620,19 @@
+ 	if (!vcm)
+ 		return FALSE;
+ 
+-	if (vcm->drdynvc_state == DRDYNVC_STATE_NONE)
++	/*
++	 * WSLg: this function is also auto-called from
++	 * WTSVirtualChannelManagerCheckFileDescriptor() on the first readable
++	 * peer event, before the MCS channel list exists.  The open then fails
++	 * and the old code latched DRDYNVC_STATE_INITIALIZED forever, leaving
++	 * vcm->drdynvc_channel NULL so the client's capability response was
++	 * never parsed as a DRDYNVC PDU.  RAIL and both audio DVCs then never
++	 * became ready.  Retry the open once the connection is ACTIVE (the
++	 * point at which the RDP backend explicitly calls this function).
++	 */
++	if (vcm->drdynvc_state == DRDYNVC_STATE_NONE ||
++	    (vcm->drdynvc_state == DRDYNVC_STATE_INITIALIZED && !vcm->drdynvc_channel &&
++	     vcm->rdp && rdp_get_state(vcm->rdp) >= CONNECTION_STATE_ACTIVE))
+ 	{
+ 		rdpPeerChannel* channel = nullptr;
+ 

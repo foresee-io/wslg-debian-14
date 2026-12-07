@@ -1,0 +1,28 @@
+diff -ruN base/WSLGd/main.cpp new/WSLGd/main.cpp
+--- base/WSLGd/main.cpp	2026-11-30 16:25:55.000000000 +0000
++++ new/WSLGd/main.cpp	2026-12-01 22:42:58.000000000 +0000
+@@ -165,9 +165,10 @@
+     wIniFile* wslgConfigIniFile = IniFile_New();
+     if (wslgConfigIniFile) {
+         if (IniFile_ReadFile(wslgConfigIniFile, configFilePath.c_str()) > 0) {
+-            int numKeys = 0;
++            /* winpr3 uses size_t for the key count (winpr2 used int). */
++            size_t numKeys = 0;
+             char **keyNames = IniFile_GetSectionKeyNames(wslgConfigIniFile, c_systemDistroEnvSection, &numKeys);
+-            for (int n = 0; keyNames && n < numKeys; n++) {
++            for (size_t n = 0; keyNames && n < numKeys; n++) {
+                 const char *value = IniFile_GetKeyValueString(wslgConfigIniFile, c_systemDistroEnvSection, keyNames[n]);
+                 if (value) {
+                     setenv(keyNames[n], value, true);
+@@ -307,7 +308,10 @@
+     THROW_LAST_ERROR_IF(chmod(c_dbusDir, 0777) < 0);
+ 
+     std::filesystem::create_directories(c_x11RuntimeDir);
+-    THROW_LAST_ERROR_IF(chmod(c_x11RuntimeDir, 0777) < 0);
++    // X11 socket directories are shared and world-writable.  The sticky bit
++    // prevents a different uid from replacing another server's socket or its
++    // private publication directory while preserving cross-distro access.
++    THROW_LAST_ERROR_IF(chmod(c_x11RuntimeDir, 01777) < 0);
+ 
+     std::filesystem::create_directories(c_xdgRuntimeDir);
+     THROW_LAST_ERROR_IF(chown(c_xdgRuntimeDir, passwordEntry->pw_uid, passwordEntry->pw_gid) < 0);

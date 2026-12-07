@@ -1,0 +1,59 @@
+diff -ruN base-freerdp/channels/audin/server/audin.c new-freerdp/channels/audin/server/audin.c
+--- base-freerdp/channels/audin/server/audin.c	2026-11-10 08:23:35.000000000 +0000
++++ new-freerdp/channels/audin/server/audin.c	2026-12-01 13:29:13.654053816 +0000
+@@ -774,14 +774,39 @@
+ 
+ 	WINPR_ASSERT(audin);
+ 
++	/*
++	 * WSLg: MS-RDPEAI 3.2.5.1.6 makes initialFormat an index into the
++	 * client's format list and captureFormat the format the server expects
++	 * the client to capture in. FreeRDP used to send the server index and a
++	 * hard-coded stereo format, which made the client capture in whatever
++	 * format it had at that index. Advertise the negotiated format so the
++	 * captured stream matches what the server can consume.
++	 */
+ 	open.FramesPerPacket = 441;
+ 	open.initialFormat = audin->audin_client_format_idx;
+-	open.captureFormat.wFormatTag = WAVE_FORMAT_PCM;
+-	open.captureFormat.nChannels = 2;
+-	open.captureFormat.nSamplesPerSec = 44100;
+-	open.captureFormat.nAvgBytesPerSec = 44100 * 2 * 2;
+-	open.captureFormat.nBlockAlign = 4;
+-	open.captureFormat.wBitsPerSample = 16;
++	if (audin->audin_negotiated_format)
++	{
++		open.captureFormat.wFormatTag = audin->audin_negotiated_format->wFormatTag;
++		open.captureFormat.nChannels = audin->audin_negotiated_format->nChannels;
++		open.captureFormat.nSamplesPerSec = audin->audin_negotiated_format->nSamplesPerSec;
++		open.captureFormat.nAvgBytesPerSec = audin->audin_negotiated_format->nAvgBytesPerSec;
++		open.captureFormat.nBlockAlign = audin->audin_negotiated_format->nBlockAlign;
++		open.captureFormat.wBitsPerSample = audin->audin_negotiated_format->wBitsPerSample;
++	}
++	else
++	{
++		open.captureFormat.wFormatTag = WAVE_FORMAT_PCM;
++		open.captureFormat.nChannels = 2;
++		open.captureFormat.nSamplesPerSec = 44100;
++		open.captureFormat.nAvgBytesPerSec = 44100 * 2 * 2;
++		open.captureFormat.nBlockAlign = 4;
++		open.captureFormat.wBitsPerSample = 16;
++	}
++
++	WLog_Print(audin->log, WLOG_DEBUG,
++	           "WSLg: audin open with negotiated capture format (tag=%u, channels=%u, rate=%u)",
++	           open.captureFormat.wFormatTag, open.captureFormat.nChannels,
++	           open.captureFormat.nSamplesPerSec);
+ 
+ 	WINPR_ASSERT(audin->context.SendOpen);
+ 	return audin->context.SendOpen(&audin->context, &open);
+@@ -808,7 +833,8 @@
+ 			if (audio_format_compatible(&audin->audin_server_formats[i], &formats->SoundFormats[j]))
+ 			{
+ 				audin->audin_negotiated_format = &audin->audin_server_formats[i];
+-				audin->audin_client_format_idx = i;
++				/* WSLg: initialFormat indexes the client's format list */
++				audin->audin_client_format_idx = j;
+ 				return send_open(audin);
+ 			}
+ 		}

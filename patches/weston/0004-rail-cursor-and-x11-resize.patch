@@ -1,0 +1,361 @@
+--- base/weston/rdprail-shell/shell.c
++++ new/weston/rdprail-shell/shell.c
+@@ -1571,6 +1571,7 @@
+ 	struct shell_grab base;
+ 	uint32_t edges;
+ 	int32_t width, height;
++	bool is_xwayland;
+ };
+ 
+ static void
+@@ -1772,6 +1773,20 @@
+ }
+ 
+ static void
++finish_resize(struct weston_resize_grab *resize)
++{
++	struct shell_surface *shsurf = resize->base.shsurf;
++
++	if (!shsurf || !shsurf->desktop_surface)
++		return;
++	weston_desktop_surface_set_resizing(shsurf->desktop_surface, false);
++	/* An X11 client already has the last configured size. A 0x0 request
++	 * asks XWM to restore its saved size, even for a click without motion. */
++	if (!resize->is_xwayland)
++		weston_desktop_surface_set_size(shsurf->desktop_surface, 0, 0);
++}
++
++static void
+ resize_grab_button(struct weston_pointer_grab *grab,
+ 		   const struct weston_pointer_button_event *button_event)
+ {
+@@ -1779,16 +1794,19 @@
+ 	struct weston_pointer *pointer = grab->pointer;
+ 	enum wl_pointer_button_state state = button_event->button_state;
+ 
++	/* Without a shell grab surface, Xwayland retains pointer focus and
++	 * has already seen the press. Deliver its matching release, or X
++	 * will suppress the next press as a duplicate. */
++	if (resize->is_xwayland && resize->base.shsurf && pointer->focus &&
++	    state == WL_POINTER_BUTTON_STATE_RELEASED &&
++	    button_event->button == pointer->grab_button &&
++	    pointer->focus->surface == weston_desktop_surface_get_surface(
++					resize->base.shsurf->desktop_surface))
++		weston_pointer_send_button(pointer, button_event);
++
+ 	if (pointer->button_count == 0 &&
+ 	    state == WL_POINTER_BUTTON_STATE_RELEASED) {
+-		if (resize->base.shsurf && resize->base.shsurf->desktop_surface) {
+-			struct weston_desktop_surface *desktop_surface =
+-				resize->base.shsurf->desktop_surface;
+-			weston_desktop_surface_set_resizing(desktop_surface,
+-							    false);
+-			weston_desktop_surface_set_size(desktop_surface, 0, 0);
+-		}
+-
++		finish_resize(resize);
+ 		shell_grab_end(&resize->base);
+ 		free(grab);
+ 	}
+@@ -1799,13 +1817,7 @@
+ {
+ 	struct weston_resize_grab *resize = (struct weston_resize_grab *) grab;
+ 
+-	if (resize->base.shsurf && resize->base.shsurf->desktop_surface) {
+-		struct weston_desktop_surface *desktop_surface =
+-			resize->base.shsurf->desktop_surface;
+-		weston_desktop_surface_set_resizing(desktop_surface, false);
+-		weston_desktop_surface_set_size(desktop_surface, 0, 0);
+-	}
+-
++	finish_resize(resize);
+ 	shell_grab_end(&resize->base);
+ 	free(grab);
+ }
+@@ -1825,6 +1837,7 @@
+ surface_resize(struct shell_surface *shsurf,
+ 	       struct weston_pointer *pointer, uint32_t edges)
+ {
++	const struct weston_xwayland_surface_api *api;
+ 	struct weston_resize_grab *resize;
+ 	const unsigned resize_topbottom =
+ 		WESTON_DESKTOP_SURFACE_EDGE_TOP | WESTON_DESKTOP_SURFACE_EDGE_BOTTOM;
+@@ -1846,6 +1859,9 @@
+ 	if (!resize)
+ 		return -1;
+ 
++	api = rail_get_xwayland_api(shsurf->shell);
++	resize->is_xwayland = api && api->is_xwayland_surface(
++				weston_desktop_surface_get_surface(shsurf->desktop_surface));
+ 	resize->edges = edges;
+ 
+ 	geometry = weston_desktop_surface_get_geometry(shsurf->desktop_surface);
+--- base/weston/xwayland/window-manager.c
++++ new/weston/xwayland/window-manager.c
+@@ -2483,19 +2483,6 @@
+ 		WL_POINTER_BUTTON_STATE_RELEASED;
+ 	button_id = button->detail == 1 ? BTN_LEFT : BTN_RIGHT;
+ 
+-	if (button_state == WL_POINTER_BUTTON_STATE_PRESSED) {
+-		if (button->time - window->last_button_time <= DOUBLE_CLICK_PERIOD) {
+-			double_click = 1;
+-			window->did_double = 1;
+-		} else
+-			window->did_double = 0;
+-
+-		window->last_button_time = button->time;
+-	} else if (window->did_double == 1) {
+-		double_click = 1;
+-		window->did_double = 0;
+-	}
+-
+ 	/* Make sure we're looking at the right location.  The frame
+ 	 * could have received a motion event from a pointer from a
+ 	 * different wl_seat, but under X it looks like our core
+@@ -2503,6 +2490,18 @@
+ 	 * location before deciding what to do. */
+ 	location = frame_pointer_motion(window->frame, NULL,
+ 					button->event_x, button->event_y);
++	/* Only titlebar presses participate in the maximize double-click. Edge
++	 * presses must start a resize even when they follow a recent click. */
++	if (button_state == WL_POINTER_BUTTON_STATE_PRESSED) {
++		bool title_click = button_id == BTN_LEFT && location == THEME_LOCATION_TITLEBAR;
++		double_click = title_click && window->last_button_time &&
++			button->time - window->last_button_time <= DOUBLE_CLICK_PERIOD;
++		window->last_button_time = title_click && !double_click ? button->time : 0;
++		window->did_double = double_click;
++	} else {
++		double_click = window->did_double;
++		window->did_double = false;
++	}
+ 	if (double_click)
+ 		location = frame_double_click(window->frame, NULL,
+ 					      button_id, button_state);
+--- base/weston/libweston/backend-rdp/rdp.h
++++ new/weston/libweston/backend-rdp/rdp.h
+@@ -308,6 +308,7 @@
+ 	struct wl_client *clientExec;
+ 	struct wl_listener clientExec_destroy_listener;
+ 	struct weston_surface *cursorSurface;
++	int cursorHotspotX, cursorHotspotY;
+ 
+ 	/* RAIL power management */
+ 	struct wl_listener idle_listener;
+--- base/weston/libweston/backend-rdp/rdprail.c
++++ new/weston/libweston/backend-rdp/rdprail.c
+@@ -1383,12 +1383,10 @@
+ {
+ 	struct weston_compositor *compositor = surface->compositor;
+ 	struct rdp_backend *b = to_rdp_backend(compositor);
+-	RdpPeerContext *peer_ctx;
+ 	struct weston_surface_rail_state *rail_state = surface->backend_state;
+ 
+ 	if (!b || !b->rdp_peer || !b->rdp_peer->context)
+ 		return -1;
+-	peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
+ 
+ 	assert_compositor_thread(b);
+ 
+@@ -1398,19 +1396,15 @@
+ 				  surface->width_from_buffer,
+ 				  surface->height_from_buffer);
+ 
+-	if (peer_ctx->cursorSurface)
+-		rdp_debug_error(b,
+-				"cursor surface already exists old %p vs new %p\n",
+-				peer_ctx->cursorSurface, surface);
+-	peer_ctx->cursorSurface = surface;
+-
+ 	return 0;
+ }
+ 
+ static int
+ rdp_rail_update_cursor(struct weston_surface *surface)
+ {
+-	struct weston_pointer *pointer = surface->committed_private;
++	struct weston_pointer *pointer;
++	struct weston_surface *active;
++	int hotspot_x = 0, hotspot_y = 0;
+ 	struct weston_compositor *compositor = surface->compositor;
+ 	struct weston_surface_rail_state *rail_state = surface->backend_state;
+ 	struct rdp_backend *b = to_rdp_backend(compositor);
+@@ -1423,7 +1417,7 @@
+ 	update = b->rdp_peer->context->update;
+ 	BOOL isCursorResized = FALSE;
+ 	BOOL isCursorHidden = FALSE;
+-	BOOL isCursorDamanged = FALSE;
++	BOOL isCursorDamaged = FALSE;
+ 	struct weston_rdp_rail_window_pos newPos = {.x = 0, .y = 0, .width = surface->width, .height = surface->height};
+ 	struct weston_rdp_rail_window_pos newClientPos = {.x = 0, .y = 0, .width = surface->width, .height = surface->height};
+ 	int content_buffer_width;
+@@ -1435,30 +1429,37 @@
+ 	weston_surface_get_content_size(surface,
+ 					&content_buffer_width,
+ 					&content_buffer_height);
+-	newClientPos.width = content_buffer_width;
+-	newClientPos.height = content_buffer_height;
++	pointer = peer_ctx->item.seat ? weston_seat_get_pointer(peer_ctx->item.seat) : NULL;
++	active = pointer && pointer->sprite ? pointer->sprite->surface : NULL;
++	if (active != surface && (active || peer_ctx->cursorSurface != surface))
++		return 0;
++
++	/* RDP bitmap dimensions and hotspot are in client pixels. The source
++	 * rectangle is in buffer pixels, which may have a different scale. */
+ 	if (surface->output)
+ 		to_client_coordinate(peer_ctx, surface->output,
+ 				     &newClientPos.x, &newClientPos.y, /* these are zero since position at client side doesn't matter */
+ 				     &newClientPos.width,
+ 				     &newClientPos.height);
+ 
+-	if (newPos.x < 0 || newPos.y < 0 || /* check if negative in weston space */
+-	    newClientPos.width <= 0 || newClientPos.height <= 0) {
++	if (!active || !surface->width || !surface->height ||
++	    !newClientPos.width || !newClientPos.height) {
++		if (peer_ctx->cursorSurface != surface)
++			return 0;
+ 		isCursorHidden = TRUE;
+-		rdp_debug_verbose(b, "CursorUpdate: hidden\n");
+-	} else if (rail_state->clientPos.width != newClientPos.width || /* check if size changed in client side */
+-		   rail_state->clientPos.height != newClientPos.height) {
+-		isCursorResized = TRUE;
+-		rdp_debug_verbose(b, "CursorUpdate: resized\n");
+-	} else if (pixman_region32_not_empty(&rail_state->damage)) {
+-		isCursorDamanged = TRUE;
+-		rdp_debug_verbose(b, "CursorUpdate: dirty\n");
++	} else {
++		hotspot_x = CLIP(round(pointer->hotspot.c.x * newClientPos.width / surface->width),
++				 0, newClientPos.width - 1);
++		hotspot_y = CLIP(round(pointer->hotspot.c.y * newClientPos.height / surface->height),
++				 0, newClientPos.height - 1);
++		isCursorResized = rail_state->clientPos.width != newClientPos.width ||
++				  rail_state->clientPos.height != newClientPos.height;
++		isCursorDamaged = peer_ctx->cursorSurface != surface ||
++				  peer_ctx->cursorHotspotX != hotspot_x ||
++				  peer_ctx->cursorHotspotY != hotspot_y ||
++				  pixman_region32_not_empty(&rail_state->damage);
+ 	}
+ 
+-	rail_state->clientPos = newClientPos;
+-	pixman_region32_clear(&rail_state->damage);
+-
+ 	if (isCursorHidden) {
+ 		/* hide pointer */
+ 		POINTER_SYSTEM_UPDATE pointerSystem = {};
+@@ -1468,7 +1469,7 @@
+ 		update->pointer->PointerSystem(update->context,
+ 					       &pointerSystem);
+ 		update->EndPaint(update->context);
+-	} else if (isCursorResized || isCursorDamanged) {
++	} else if (isCursorResized || isCursorDamaged) {
+ 		POINTER_LARGE_UPDATE pointerUpdate = {};
+ 		int cursorBpp = 4; /* Bytes Per Pixel. */
+ 		int pointerBitsSize = newClientPos.width * cursorBpp*newClientPos.height;
+@@ -1492,8 +1493,8 @@
+ 
+ 		pointerUpdate.xorBpp = cursorBpp * 8; /* Bits Per Pixel. */
+ 		pointerUpdate.cacheIndex = 0;
+-		pointerUpdate.hotSpotX = pointer ? (int)pointer->hotspot.c.x : 0;
+-		pointerUpdate.hotSpotY = pointer ? (int)pointer->hotspot.c.y : 0;
++		pointerUpdate.hotSpotX = hotspot_x;
++		pointerUpdate.hotSpotY = hotspot_y;
+ 		pointerUpdate.width = newClientPos.width;
+ 		pointerUpdate.height = newClientPos.height;
+ 		pointerUpdate.lengthAndMask = 0;
+@@ -1508,6 +1509,11 @@
+ 
+ 		free(pointerBits);
+ 	}
++	peer_ctx->cursorSurface = isCursorHidden ? NULL : surface;
++	peer_ctx->cursorHotspotX = hotspot_x;
++	peer_ctx->cursorHotspotY = hotspot_y;
++	rail_state->clientPos = newClientPos;
++	pixman_region32_clear(&rail_state->damage);
+ 
+ 	return 0;
+ }
+@@ -1931,13 +1937,13 @@
+ 	gfx_ctx = peer_ctx->rail_grfx_server_context;
+ 	update = b->rdp_peer->context->update;
+ 	if (rail_state->isCursor) {
+-		pointerSystem.type = SYSPTR_NULL;
+-		update->BeginPaint(update->context);
+-		update->pointer->PointerSystem(update->context,
+-					       &pointerSystem);
+-		update->EndPaint(update->context);
+-		if (peer_ctx->cursorSurface == surface)
++		if (peer_ctx->cursorSurface == surface) {
++			pointerSystem.type = SYSPTR_NULL;
++			update->BeginPaint(update->context);
++			update->pointer->PointerSystem(update->context, &pointerSystem);
++			update->EndPaint(update->context);
+ 			peer_ctx->cursorSurface = NULL;
++		}
+ 		rail_state->isCursor = false;
+ 	} else {
+ 		if (rail_state->isWindowCreated) {
+@@ -3284,6 +3290,20 @@
+ }
+ 
+ static void
++rdp_rail_finish_frame(struct weston_surface *surface, const struct timespec *frame_time)
++{
++	struct wl_resource *cb, *next;
++	/* Only the refresh timer clocks clients, including Xwayland's cursor. */
++	if (!frame_time)
++		return;
++
++	wl_resource_for_each_safe(cb, next, &surface->frame_callback_list) {
++		wl_callback_send_done(cb, timespec_to_msec(frame_time));
++		wl_resource_destroy(cb);
++	}
++}
++
++static void
+ rdp_rail_update_all_iter(void *element, void *data)
+ {
+ 	struct weston_surface *surface = element;
+@@ -3294,11 +3314,17 @@
+ 		return;
+ 	rail_state = surface->backend_state;
+ 
+-	/* Cursor surfaces use their own update path (as the repaint iterator
+-	 * does); a window whose previous frame is unacknowledged must not be
+-	 * updated again (the resize path asserts isUpdatePending == FALSE). */
++	/* On a RAIL-only output, the desktop paint pass never clocks cursor
++	 * buffers. Xwayland waits for that callback before changing shape. */
+ 	if (rail_state->isCursor) {
+-		rdp_rail_update_cursor(surface);
++		bool rail_only = surface->output && !surface->output->ready &&
++				 weston_surface_is_mapped(surface);
++		if (rail_only && pixman_region32_not_empty(&surface->damage)) {
++			rdp_rail_schedule_update_window(NULL, surface);
++			pixman_region32_clear(&surface->damage);
++		}
++		if (rdp_rail_update_cursor(surface) == 0 && rail_only)
++			rdp_rail_finish_frame(surface, iter_data->frame_time);
+ 		return;
+ 	}
+ 	if (rail_state->isUpdatePending) {
+@@ -3325,19 +3351,11 @@
+ 	if (rdp_rail_update_window(surface, iter_data) < 0)
+ 		return;
+ 
+-	/* Only the refresh timer clocks clients. An idle update can run
+-	 * immediately after a commit, including one requested by a callback. */
+ 	rail_state = surface->backend_state;
+-	if (iter_data->frame_time && rail_state && rail_state->isFirstUpdateDone &&
++	if (rail_state && rail_state->isFirstUpdateDone &&
+ 	    rail_state->showState != RDP_WINDOW_HIDE &&
+-	    rail_state->showState != RDP_WINDOW_SHOW_MINIMIZED) {
+-		struct wl_resource *cb, *next;
+-		uint32_t msec = timespec_to_msec(iter_data->frame_time);
+-		wl_resource_for_each_safe(cb, next, &surface->frame_callback_list) {
+-			wl_callback_send_done(cb, msec);
+-			wl_resource_destroy(cb);
+-		}
+-	}
++	    rail_state->showState != RDP_WINDOW_SHOW_MINIMIZED)
++		rdp_rail_finish_frame(surface, iter_data->frame_time);
+ }
+ 
+ static void

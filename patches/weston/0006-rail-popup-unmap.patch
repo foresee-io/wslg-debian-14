@@ -1,0 +1,120 @@
+--- base/weston/include/libweston/backend-rdp.h
++++ new/weston/include/libweston/backend-rdp.h
+@@ -275,6 +275,7 @@
+ 
+ 	/* rdpgfx surface */
+ 	uint32_t surface_id;
++	struct wl_listener popup_unmap_listener;
+ };
+ 
+ 
+--- base/weston/libweston/backend-rdp/rdprail.c
++++ new/weston/libweston/backend-rdp/rdprail.c
+@@ -1901,6 +1901,40 @@
+ }
+ #endif /* HAVE_FREERDP_GFXREDIR_H */
+ 
++/* An unmapped popup has no output to repaint. Hide its peer window now,
++ * even if the client still owes a graphics acknowledgment. Keep the RAIL
++ * ID and buffers until the wl_surface itself is destroyed. */
++static void
++rdp_rail_popup_unmapped(struct wl_listener *listener, void *data)
++{
++	struct weston_surface *surface = data;
++	struct weston_surface_rail_state *state =
++		wl_container_of(listener, state, popup_unmap_listener);
++	struct rdp_backend *b = to_rdp_backend(surface->compositor);
++	RdpPeerContext *peer;
++	WINDOW_ORDER_INFO info = {
++		.windowId = state->window_id,
++		.fieldFlags = WINDOW_ORDER_TYPE_WINDOW | WINDOW_ORDER_FIELD_SHOW |
++			      WINDOW_ORDER_FIELD_TASKBAR_BUTTON,
++	};
++	WINDOW_STATE_ORDER order = { .showState = WINDOW_HIDE, .TaskbarButton = 1 };
++
++	if (!b || !b->rdp_peer || !b->rdp_peer->context ||
++	    !state->isWindowCreated || state->showState == RDP_WINDOW_HIDE)
++		return;
++
++	peer = (RdpPeerContext *)b->rdp_peer->context;
++	rdpUpdate *update = peer->_p.update;
++	update->BeginPaint(update->context);
++	update->window->WindowUpdate(update->context, &info, &order);
++	update->EndPaint(update->context);
++
++	state->showState = RDP_WINDOW_HIDE;
++	state->isFirstUpdateDone = false;
++	state->forceUpdateWindowState = true;
++	peer->is_window_zorder_dirty = true;
++}
++
+ static void
+ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
+ {
+@@ -1917,6 +1951,11 @@
+ 	if (!rail_state)
+ 		return;
+ 
++	if (rail_state->popup_unmap_listener.notify) {
++		wl_list_remove(&rail_state->popup_unmap_listener.link);
++		rail_state->popup_unmap_listener.notify = NULL;
++	}
++
+ 	window_id = rail_state->window_id;
+ 	if (!window_id)
+ 		goto Exit;
+@@ -2165,6 +2204,14 @@
+ 		return 0;
+ 
+ 	if (surface->role_name != NULL) {
++		if (strcmp(surface->role_name, "xdg_popup") == 0) {
++			if (!rail_state->popup_unmap_listener.notify) {
++				rail_state->popup_unmap_listener.notify = rdp_rail_popup_unmapped;
++				wl_signal_add(&surface->unmap_signal, &rail_state->popup_unmap_listener);
++			}
++			if (!weston_surface_is_mapped(surface))
++				return 0;
++		}
+ 		if (!rail_state->parent_surface) {
+ 			if (strcmp(surface->role_name, "wl_subsurface") == 0) {
+ 				rail_state->parent_surface = weston_surface_get_main_surface(surface);
+@@ -3290,9 +3337,13 @@
+ 		monitored_desktop_order.numWindowIds = iCurrent;
+ 		monitored_desktop_order.windowIds = windowIdArray;
+ 
+-		client->context->update->window->MonitoredDesktop(client->context,
+-								  &window_order_info,
+-								  &monitored_desktop_order);
++		/* MonitoredDesktop is a drawing order. End the batch even when
++		 * every window is idle and no WindowUpdate will follow. */
++		rdpUpdate *update = client->context->update;
++		update->BeginPaint(client->context);
++		update->window->MonitoredDesktop(client->context, &window_order_info,
++						 &monitored_desktop_order);
++		update->EndPaint(client->context);
+ 		client->DrainOutputBuffer(client);
+ 	}
+ 
+--- base/weston/libweston/desktop/xdg-shell.c
++++ new/weston/libweston/desktop/xdg-shell.c
+@@ -1430,6 +1430,8 @@
+ static void
+ weston_desktop_xdg_popup_close(struct weston_desktop_xdg_popup *popup)
+ {
++	if (weston_surface_is_mapped(popup->base.surface))
++		weston_surface_unmap(popup->base.surface);
+ 	xdg_popup_send_popup_done(popup->resource);
+ }
+ 
+@@ -1440,6 +1442,11 @@
+ 	struct weston_desktop_client *client =
+ 		weston_desktop_surface_get_client(popup->base.desktop_surface);
+ 
++	/* A client may keep the wl_surface and create another popup role
++	 * on it. The mapping belongs to the role that is going away. */
++	if (weston_surface_is_mapped(popup->base.surface))
++		weston_surface_unmap(popup->base.surface);
++
+ 	if (!weston_desktop_surface_get_grab(popup->base.desktop_surface))
+ 		return;
+ 

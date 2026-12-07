@@ -1,0 +1,23 @@
+# Private preservation area. Existing artifacts are moved here before rebuild.
+/.local/
+
+# Reproducible fetch, build, audit and export output.
+/src/
+/work/
+/build/
+/cache/
+/logs/
+/refs/
+
+*.pyc
+__pycache__/
+
+/docs/evidence
+/docs/history
+
+# Workspace-only WSLg test suite and host log collector.
+/scripts/audit/
+/scripts/50-audit.sh
+/scripts/51-source-audit.sh
+/scripts/52-input-audit.sh
+/scripts/tools/collect-host-evidence.sh

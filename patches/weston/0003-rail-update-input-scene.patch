@@ -1,0 +1,53 @@
+--- base/weston/libweston/compositor.c
++++ new/weston/libweston/compositor.c
+@@ -3755,6 +3755,16 @@
+ 	compositor->view_list_needs_rebuild = false;
+ }
+ 
++/* Per-window remoting can present without repainting a desktop output.
++ * Bring input hit testing up to date at that same scene boundary. */
++WL_EXPORT void
++weston_compositor_update_input_scene(struct weston_compositor *compositor)
++{
++	if (compositor->view_list_needs_rebuild)
++		weston_compositor_build_view_list(compositor);
++	weston_compositor_repick(compositor);
++}
++
+ static void
+ weston_output_take_feedback_list(struct weston_output *output,
+ 				 struct weston_surface *surface)
+--- base/weston/libweston/libweston-internal.h
++++ new/weston/libweston/libweston-internal.h
+@@ -335,6 +335,9 @@
+ weston_compositor_offscreen(struct weston_compositor *compositor);
+ 
+ void
++weston_compositor_update_input_scene(struct weston_compositor *compositor);
++
++void
+ weston_compositor_print_scene_graph(struct weston_compositor *ec, FILE *fp);
+ 
+ void
+--- base/weston/libweston/backend-rdp/rdprail.c
++++ new/weston/libweston/backend-rdp/rdprail.c
+@@ -3352,6 +3352,10 @@
+ 	if (!peer_ctx->activationRailCompleted ||
+ 	    !peer_ctx->activationGraphicsCompleted)
+ 		return;
++	/* Input focus follows the shell's current stacking order even while
++	 * the peer is delaying graphics acknowledgments. */
++	weston_compositor_update_input_scene(b->compositor);
++
+ 	/* Upstream's rdp_rail_output_repaint gate, polarity preserved: it still
+ 	 * submits while the client has suspended frame acknowledgement and skips
+ 	 * only when two frames are outstanding (suspension means the client
+@@ -4051,6 +4055,8 @@
+ 
+ 	peer_ctx->activationRailCompleted = true;
+ 
++	/* Include surfaces mapped before the peer attached. */
++	weston_compositor_update_input_scene(b->compositor);
+ 	wl_list_for_each_reverse(view, &b->compositor->view_list, link) {
+ 		struct weston_surface *surface = view->surface;
+ 		struct weston_subsurface *sub;
