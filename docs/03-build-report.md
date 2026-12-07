@@ -15,19 +15,21 @@
 ## Porting changes
 
 - `patches/weston/0001-wslg-rail-on-forky.patch`:
-  - **core** (`libweston.h`, `compositor.c`, `pixman-renderer.c`): per-surface
-    `backend_state`/`repaint_signal`, `WESTON_LAYER_POSITION_POPUP_UI`,
-    `get_label` callback, extended `weston_surface_copy_content(stride, target
-    size, y_flip, is_argb)`.
+  - The RAIL shell marks each output ready. Weston 16 builds its view and
+    paint-node lists, processes FIFO commits, updates input focus, and
+    dispatches frame callbacks. The RDP backend tracks surface damage and
+    uses the public renderer readback API to copy the affected tiles. VAIL
+    buffer acknowledgments and RDPGFX frame acknowledgments feed output
+    completion. The surface extensions carry per-window state and labels.
   - **backend** (`libweston/backend-rdp/`): adds `rdprail.c` (RAIL /
-    VAIL window remoting over gfxredir + shared memory), `hash.c`, id-manager +
-    shared-memory helpers in `rdputil.c`, rail hooks in `rdp.c`, rail API in
+    VAIL window remoting over gfxredir and shared memory), window IDs backed
+    by Weston’s shared hash table, shared-memory helpers in `rdputil.c`, rail hooks in `rdp.c`, rail API in
     `include/libweston/backend-rdp.h`, `wslgd-notify.so` module, meson options
     `wslgd` / `shell-rdprail`.
-  - **shell**: `rdprail-shell/` rebuilt from forky's desktop-shell
-    (`shell.c` + `input-panel.c`) plus a RAIL adapter implementing
-    `weston_rdprail_shell_api` (show state, placement, activation, close,
-    app-id/geometry, min/max info); desktop-shell's UI-client autostart removed.
+  - The shell patch copies Weston’s `desktop-shell/shell.c`, `shell.h` and
+    `input-panel.c` into `rdprail-shell/`. Only the first two carry changes.
+    These implement RAIL window state, placement, focus, close, application
+    identity, geometry and size limits. The RAIL shell starts its focus helper.
   - **teardown fix**: `rdp_rail_destroy()` no
     longer destroys its debug bindings — the compositor owns and frees all
     binding lists in `weston_compositor_shutdown()`, which runs *before*
@@ -73,9 +75,9 @@
   `clients/rdprail-shell.c` and installed to `/usr/libexec`.
 - **X11 maximize/restore**: MS `weston_xwayland_surface_api::set_maximized`
   restored (XWM `_NET_WM_STATE` + shell `maximized_requested`).
-- **Frontend display policy**: `frontend/rdpdisp.c` computes the hi-DPI client
-  scale (same policy as the backend) and places outputs at the RDP client
-  monitor rectangles, including vertical/offset layouts.
+- **Frontend display policy** uses the RDP backend’s per-head scale for input,
+  window geometry and output placement. The frontend arranges Weston outputs
+  from the client’s monitor rectangles, including vertical and offset layouts.
 - **Focus/focus-proxy robustness**: keyboard focus listener releases held keys
   through `notify_key`; the proxy surface teardown is safe.
 - **Persistent rail seat** re-used across RAIL reconnects.
@@ -88,25 +90,17 @@
 - **Audio capture** advertises the single upstream format (PCM mono 44100
   16-bit) and validates/down-mixes incoming data before the mono PulseAudio
   source.
-- Later Weston patches cover frame delivery, input, X11 edge cursors and
-  Wayland popup ownership. [Window and input behavior](02-interop-audit.md)
+- The later Weston patches cover X11 edge cursors, Wayland popup dismissal
+  and subsurface ownership. [Window and input behavior](02-interop-audit.md)
 
 - `patches/pulseaudio/0001-wslg-rdp-modules.patch`: adds `src/modules/rdp/`
   (`module-rdp-sink`, `module-rdp-source`) + meson registration.
 - `patches/wslgd/0001-winpr3-keysize.patch`: `IniFile_GetSectionKeyNames()` key
   count is `size_t` in winpr3 (was `int` in winpr2).
-- `patches/freerdp/0001-wslg-audin-format.patch`: the original
-  WSLg server deltas (gfxredir/VAIL, rdpsnd DVC, disp, RAIL status,
-  `RECTANGLE_32`, AF_VSOCK and nego/update fixes) are already upstream in
-  FreeRDP 3.33.1, but audin's Open PDU needed a targeted correction: send the
-  agreed client-list index and negotiated capture format instead of coupling
-  the client index to the server-format index.
-- `patches/freerdp/0002-wslg-drdynvc-open-retry.patch`: FreeRDP 3
-  auto-calls `WTSVirtualChannelManagerOpen()` on the first readable peer event,
-  before the MCS channel list exists. The open fails and the stock code latches
-  `DRDYNVC_STATE_INITIALIZED` forever, leaving `drdynvc_channel == NULL`, so
-  the client's capability response was never parsed and RAIL/audio DVCs never
-  became ready. This patch retries the open once the connection is ACTIVE.
+- The FreeRDP AUDIN patch selects the agreed index from the client’s format
+  list. Weston requests mono PCM in its own `SendOpen` callback. Weston
+  also opens the stock FreeRDP dynamic-channel manager after channel join.
+  [AUDIN index correction](../patches/freerdp/0001-wslg-audin-format.patch)
 
 ## Runtime package selection
 

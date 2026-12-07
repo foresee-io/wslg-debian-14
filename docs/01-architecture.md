@@ -72,11 +72,11 @@ backend helpers. The port adds the following per-window components.
 | Component | Role |
 |---|---|
 | `libweston/backend-rdp/rdprail.c` | RAIL/VAIL window remoting, graphics redirection, window state, z-order, DPI and snap |
-| `libweston/backend-rdp/hash.c` and RDP backend hooks | Window identifiers, peer lifecycle, repaint and the persistent RAIL seat |
+| RDP backend hooks and Weston’s `shared/hash.h` | Window identifiers, peer lifecycle, repaint and the persistent RAIL seat |
 | `rdprail-shell/` | Window policy, application lists, icons and input panels |
 | `wslgd-notify.so` | Signals compositor readiness to WSLGd |
 | `protocol/weston-rdprail-shell.xml` | Connects the shell to its focus-proxy helper |
-| libweston surface and layer changes | Per-surface backend state, repaint notifications, popup stacking and surface content copying |
+| libweston surface and layer changes | Per-surface RAIL state and labels, plus a shell layer for popup UI |
 
 ## 4. FreeRDP fork vs forky freerdp3 3.33.1
 
@@ -98,9 +98,9 @@ Relevant server-side pieces (client-only urbdrc/X11 hunks ignored):
 
 forky ships freerdp **3.33.1**, whose server API is a generation newer. The
 original WSLg `nego/listener/update/disp`, gfxredir and rdpsnd server deltas are
-already present. The audin patch selects the agreed client-list index and
-capture format in the Open PDU. The DRDYNVC patch retries the early channel
-open when the peer becomes active. [FreeRDP patch series](../patches/freerdp/)
+already present. Weston owns the timing of the first dynamic-channel open
+and supplies the WSLg microphone profile through FreeRDP’s AUDIN callback.
+The FreeRDP patch corrects the selected client format index. [FreeRDP patch series](../patches/freerdp/)
 
 ## 5. PulseAudio fork vs forky pulseaudio 17.0
 
@@ -146,10 +146,9 @@ restores:
   reworked server API (`audin_server_set_formats()` + `Data` callback with a
   `wStream`), creates the `$PULSE_AUDIO_RDP_SOURCE` socket and forwards the
   client's microphone frames to `module-rdp-source`. It advertises mono
-  PCM/44.1-kHz/S16; the FreeRDP patch makes the client capture that agreed
-  format. A legacy stereo-sized payload is down-mixed using a per-peer buffer
-  and warning flag, both cleaned up on normal teardown
-  (`frontend/rdpaudioin.c:343-368,546-604`).
+  PCM/44.1-kHz/S16 and requests the same profile in the Open PDU. If a
+  client negotiates stereo, the frontend down-mixes samples using a
+  per-peer buffer.
 
 This is the layer that turns the rail shell's per-window mechanisms (icons,
 app list, z-order, snap) into actually negotiated RDP channels.

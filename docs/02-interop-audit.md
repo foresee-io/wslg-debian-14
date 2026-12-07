@@ -21,12 +21,12 @@ and composition by `msrdc` require a Windows/WSL host.
 
 - **X11 window updates.** Window creation, visibility, and presentation of
   changed pixels are separate steps. Check all three on the same window.
-  On a RAIL-only output the backend follows committed buffers and completes
-  frame callbacks on its refresh timer. [Committed-frame handling](../patches/weston/0002-rail-present-committed-frames.patch)
+  Check a final partial update with its acknowledgment delayed. The receiver
+  should see the update even if the application stops drawing. Repeat with
+  a Wayland FIFO client and verify presentation feedback. [RAIL backend](../patches/weston/0001-wslg-rail-on-forky.patch)
 - **Focus and input.** After switching focus to Windows, click the Linux
   window, scroll and type. Also switch back using keyboard-only activation.
-  The RAIL update synchronizes the input scene with the current stacking
-  order. [Input scene updates](../patches/weston/0003-rail-update-input-scene.patch)
+  Weston updates pointer focus from its normal scene during output repaint.
 - **X11 resize cursors.** At fractional display scales, check the cursor
   hotspot on each edge and corner. A stationary click should preserve the
   window size. Dragging a visible border should resize along the indicated

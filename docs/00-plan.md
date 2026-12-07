@@ -14,7 +14,7 @@ revision recorded alongside their vendored sources.
 | weston | 9.0.0 + MS `working` patches | **16.0.2-1** | use forky 16.0.2, port WSLg delta |
 | mesa | 23.1.0 (stock) | **26.2.7-1** | use forky 26.2.7, upstream flags incl. `-Dllvm=disabled` |
 | pulseaudio | 17.0 (MS `working`) | **17.0+dfsg1-3** | use forky 17.0, add `modules/rdp` |
-| FreeRDP | 2.4.0 + MS `working` patches | **3.33.1+dfsg-3** | use forky 3.33.1, port gfxredir/rail delta |
+| FreeRDP | 2.4.0 + MS `working` patches | **3.33.1+dfsg-3** | use forky’s server channels, correct the AUDIN client format index |
 | DirectX-Headers | v1.608.0 | **1.620.2-1** | use forky 1.620.2 |
 | rdpapplist | wslg own code | not shipped | build the vendored rdpapplist source |
 | WSLGd | wslg own code | not shipped | build the vendored WSLGd source |
@@ -28,9 +28,9 @@ have a separate [upstream revision](../third_party/wslg/SOURCE_REVISION).
 - Use the clipboard and display-control support in forky's Weston RDP backend.
   Port the per-window RAIL backend and shell to Weston 16, including window
   placement, application icons, focus and pointer input.
-- Use the graphics-redirection and audio channels in FreeRDP 3. Carry the
-  changes to microphone format negotiation and dynamic-channel initialization
-  in the FreeRDP patch series.
+- Use the graphics-redirection and audio channels in FreeRDP 3. Correct the
+  microphone format index in FreeRDP. Set the WSLg capture profile and
+  open the dynamic-channel manager in Weston’s peer activation path.
 - Build Mesa's `d3d12` and `softpipe` Gallium drivers with LLVM disabled.
   Build the RDP sink and source modules against forky's PulseAudio.
 - Regenerate the component trees from locked sources and patches before

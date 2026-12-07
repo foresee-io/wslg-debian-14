@@ -1,167 +1,20 @@
---- base/weston/include/libweston/backend-rdp.h
-+++ new/weston/include/libweston/backend-rdp.h
-@@ -276,6 +276,8 @@
- 	/* rdpgfx surface */
- 	uint32_t surface_id;
- 	struct wl_listener popup_unmap_listener;
-+	struct wl_list owner_link;
-+	struct weston_surface *owned_surface;
- };
- 
- 
---- base/weston/libweston/backend-rdp/rdp.h
-+++ new/weston/libweston/backend-rdp/rdp.h
-@@ -159,6 +159,7 @@
- 	freerdp_peer *rdp_peer; /* single RAIL RDP peer instance */
- 	struct weston_seat *persistent_rail_seat;
- 	struct wl_listener create_window_listener;
-+	struct wl_list owned_windows;
- 	struct wl_event_source *rail_update_idle_source;
- 	struct wl_event_source *rail_update_timer;
- 	int rail_update_timer_ms;
 --- base/weston/libweston/backend-rdp/rdprail.c
 +++ new/weston/libweston/backend-rdp/rdprail.c
-@@ -1556,6 +1556,18 @@
- 	}
- }
+@@ -3110,16 +3110,47 @@
  
-+/* A wl_surface can survive the wl_subsurface role that attached it. */
-+static struct weston_surface *
-+rdp_rail_subsurface_owner(struct weston_surface *surface)
-+{
-+	struct weston_surface *main;
-+
-+	if (!surface->role_name || strcmp(surface->role_name, "wl_subsurface") != 0)
-+		return NULL;
-+	main = weston_surface_get_main_surface(surface);
-+	return main != surface ? main : NULL;
-+}
-+
- static void
- rdp_rail_create_window(struct wl_listener *listener, void *data)
- {
-@@ -1587,6 +1599,13 @@
- 	struct weston_view *view;
- 	uint32_t window_id;
- 	RdpPeerContext *peer_ctx;
-+	struct weston_surface *owner = rdp_rail_subsurface_owner(surface);
-+	struct weston_surface_rail_state *owner_state = owner ? owner->backend_state : NULL;
-+
-+	/* Only create an owned window when its owner exists on the peer. */
-+	if (surface->role_name && strcmp(surface->role_name, "wl_subsurface") == 0 &&
-+	    (!owner_state || !owner_state->isWindowCreated || !weston_surface_is_mapped(surface)))
-+		return;
- 
- 	/* negative width/height is not allowed, allow window to be created with zeros */
- 	if (surface->width < 0 || surface->height < 0) {
-@@ -1644,14 +1663,8 @@
- 	rail_state->destroy_listener.notify = rdp_rail_destroy_window;
- 	wl_signal_add(&surface->destroy_signal, &rail_state->destroy_listener);
- 
--	if (surface->role_name != NULL) {
--		if (strcmp(surface->role_name, "wl_subsurface") == 0) {
--			rail_state->parent_surface = weston_surface_get_main_surface(surface);
--			assert(surface != rail_state->parent_surface);
--		} else if (strcmp(surface->role_name, "wl_pointer-cursor") == 0) {
--			rail_state->isCursor = true;
--		}
--	}
-+	if (surface->role_name && strcmp(surface->role_name, "wl_pointer-cursor") == 0)
-+		rail_state->isCursor = true;
- 	if (rail_state->isCursor) {
- 		if (rdp_rail_create_cursor(surface) < 0)
- 			rail_state->error = true;
-@@ -1735,12 +1748,11 @@
- 	window_state_order.extendedStyle = WS_EX_LAYERED;
- 
- 	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_OWNER;
--	if (rail_state->parent_surface &&
--	    rail_state->parent_surface->backend_state) {
--		struct weston_surface_rail_state *parent_rail_state =
--			rail_state->parent_surface->backend_state;
--
--		window_state_order.ownerWindowId = parent_rail_state->window_id;
-+	if (owner_state) {
-+		window_state_order.ownerWindowId = owner_state->window_id;
-+		rail_state->parent_surface = owner;
-+		rail_state->owned_surface = surface;
-+		wl_list_insert(&b->owned_windows, &rail_state->owner_link);
- 	} else {
- 		window_state_order.ownerWindowId = RDP_RAIL_DESKTOP_WINDOW_ID;
- 	}
-@@ -1951,6 +1963,19 @@
- 	if (!rail_state)
- 		return;
- 
-+	if (rail_state->parent_surface) {
-+		wl_list_remove(&rail_state->owner_link);
-+	} else if (b) {
-+		struct weston_surface_rail_state *child, *next;
-+
-+		/* Windows destroys owned windows with their owner. Retire their
-+		 * remote IDs and graphics buffers before sending its DELETE. */
-+		wl_list_for_each_safe(child, next, &b->owned_windows, owner_link) {
-+			if (child->parent_surface == surface)
-+				rdp_rail_destroy_window(NULL, child->owned_surface);
-+		}
-+	}
-+
- 	if (rail_state->popup_unmap_listener.notify) {
- 		wl_list_remove(&rail_state->popup_unmap_listener.link);
- 		rail_state->popup_unmap_listener.notify = NULL;
-@@ -2212,12 +2237,10 @@
- 			if (!weston_surface_is_mapped(surface))
- 				return 0;
- 		}
--		if (!rail_state->parent_surface) {
--			if (strcmp(surface->role_name, "wl_subsurface") == 0) {
--				rail_state->parent_surface = weston_surface_get_main_surface(surface);
--				assert(surface != rail_state->parent_surface);
--			}
--		}
-+		if (strcmp(surface->role_name, "wl_subsurface") == 0 &&
-+		    (!rail_state->parent_surface ||
-+		     rail_state->parent_surface != rdp_rail_subsurface_owner(surface)))
-+			return 0;
- 		if (!rail_state->isCursor) {
- 			if (strcmp(surface->role_name, "wl_pointer-cursor") == 0) {
- 				rdp_debug_error(b, "!!!cursor role is added after creation - WindowId:0x%x\n", window_id);
-@@ -2406,23 +2429,6 @@
- 		window_order_info.fieldFlags =
- 			WINDOW_ORDER_TYPE_WINDOW;
- 
--		if (rail_state->parent_surface &&
--		    rail_state->parent_surface->backend_state) {
--			struct weston_surface_rail_state *parent_rail_state =
--				rail_state->parent_surface->backend_state;
--			if (rail_state->parent_window_id != parent_rail_state->window_id) {
--				window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_OWNER;
--
--				window_state_order.ownerWindowId = parent_rail_state->window_id;
--
--				rail_state->parent_window_id = parent_rail_state->window_id;
--
--				rdp_debug_verbose(b, "WindowUpdate(0x%x - parent window id:%x)\n",
--						  window_id,
--						  rail_state->parent_window_id);
--			}
--		}
--
- 		if (rail_state->showState != rail_state->showState_requested) {
- 			rdp_debug_verbose(b, "WindowUpdate(0x%x - showState:%s -> %s)\n",
- 					  window_id,
-@@ -3422,6 +3428,38 @@
- 		rdp_rail_finish_frame(surface, iter_data->frame_time);
  }
  
 +/* Window ownership is established at CREATE. A reused wl_surface needs
 + * a fresh remote window when Firefox attaches it to a different popup. */
-+static void
+ static void
+-rdp_rail_sync_mapped_windows(struct rdp_backend *b)
+-{
 +rdp_rail_sync_subsurface_windows(struct rdp_backend *b)
 +{
 +	struct weston_surface_rail_state *state, *next;
-+	struct weston_view *view;
-+
+ 	struct weston_view *view;
+ 
+-	wl_list_for_each_reverse(view, &b->compositor->view_list, link) {
 +	wl_list_for_each_safe(state, next, &b->owned_windows, owner_link) {
 +		struct weston_surface *surface = state->owned_surface;
 +
@@ -170,6 +23,18 @@
 +			rdp_rail_destroy_window(NULL, surface);
 +	}
 +
++	/* All root windows must exist before creating owned windows,
++	 * including when applications mapped their surfaces before attachment. */
++	wl_list_for_each(view, &b->compositor->view_list, link) {
+ 		struct weston_surface *surface = view->surface;
+-
+-		if (surface->resource && !surface->backend_state)
++		if (surface->resource && !surface->backend_state && !rdp_rail_subsurface_owner(surface)) {
+ 			rdp_rail_create_window(NULL, surface);
++			if (surface->backend_state && b->rdprail_shell_api->request_window_icon)
++				b->rdprail_shell_api->request_window_icon(surface);
++		}
++	}
 +	wl_list_for_each(view, &b->compositor->view_list, link) {
 +		struct weston_surface *surface = view->surface;
 +		struct weston_surface *owner = rdp_rail_subsurface_owner(surface);
@@ -177,33 +42,23 @@
 +		if (!owner || !weston_surface_is_mapped(surface))
 +			continue;
 +		state = surface->backend_state;
-+		if (state && (state->error || state->parent_surface == owner))
++		if (state && (state->error ||
++		    (state->parent_surface == owner &&
++		     state->parent_window_id == rdp_subsurface_owner_id(surface, owner))))
 +			continue;
 +		/* The eager wl_surface CREATE may predate role assignment. */
 +		if (state)
 +			rdp_rail_destroy_window(NULL, surface);
 +		rdp_rail_create_window(NULL, surface);
-+	}
-+}
-+
- static void
- rdp_rail_update_all_windows(struct rdp_backend *b, const struct timespec *frame_time)
- {
-@@ -3455,6 +3493,8 @@
- 	if (!peer_ctx->isAcknowledgedSuspended &&
- 	    ((peer_ctx->currentFrameId - peer_ctx->acknowledgedFrameId) >= 2))
- 		return;
-+	rdp_rail_sync_subsurface_windows(b);
-+
- 	/* Upstream's repaint sends the zorder sync before any window update
- 	 * (mstsc/msrdc require that order). */
- 	if (peer_ctx->is_window_zorder_dirty) {
-@@ -5494,6 +5534,8 @@
- 	/* Trigger to enter debug key : CTRL+SHIFT+SPACE */
- 	weston_install_debug_key_binding(b->compositor, MODIFIER_CTRL);
+ 	}
+ }
  
-+	wl_list_init(&b->owned_windows);
-+
- 	/* start listening surface creation */
- 	b->create_window_listener.notify = rdp_rail_create_window;
- 	wl_signal_add(&b->compositor->create_surface_signal,
+@@ -3161,7 +3192,7 @@
+ 	else if (!pointer->sprite)
+ 		rdp_rail_set_system_pointer(peer_ctx, SYSPTR_NULL);
+ 
+-	rdp_rail_sync_mapped_windows(b);
++	rdp_rail_sync_subsurface_windows(b);
+ 
+ 	bool blocked = false;
+ #ifdef HAVE_FREERDP_GFXREDIR_H
