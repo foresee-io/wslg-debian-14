@@ -1265,3 +1265,23 @@ index d738481..7af9b40 100644
  		} else {
  			xwayland_interface->set_toplevel(window->shsurf);
  		}
+
+diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+--- a/weston/libweston/backend-rdp/rdprail.c
++++ b/weston/libweston/backend-rdp/rdprail.c
+@@ -2407,9 +2407,10 @@
+ 		}
+ 	}
+ 
+-	/* A maximized client can still have a buffer sized for the previous
+-	 * logical work area during a live DPI change. */
+-	if (rail_state->showState_requested == RDP_WINDOW_SHOW_MAXIMIZED)
++	/* A maximized Wayland client can still have a buffer sized for the
++	 * previous logical work area during a live DPI change. */
++	if (!surface->native_pixels &&
++	    rail_state->showState_requested == RDP_WINDOW_SHOW_MAXIMIZED)
+ 		rdp_rail_maximized_window_bounds(surface->output, &newClientPos);
+ 
+ 	/* Refresh the remote window when its output scale changes. */
+ 	uint32_t output_scale = weston_output_get_preferred_scale(surface->output);
+ 	if (rail_state->output_scale != output_scale) {

@@ -1,0 +1,199 @@
+Subject: [PATCH] Fix RAIL clipping and Wayland window bounds
+
+Send RAIL clipping rectangles in window coordinates and their origins in
+screen coordinates. Fit single-output Wayland windows to a shrinking work
+area, and send saved dimensions on restore so the client can accept the
+next interactive resize.
+
+diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+index a269022..f95a788 100644
+--- a/weston/libweston/backend-rdp/rdprail.c
++++ b/weston/libweston/backend-rdp/rdprail.c
+@@ -1783,10 +1783,10 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+ 		}
+ 	}
+ 
+-	window_rect.top = window_vis.top = clientPos.y;
+-	window_rect.left = window_vis.left = clientPos.x;
+-	window_rect.right = window_vis.right = clientPos.x + clientPos.width;
+-	window_rect.bottom = window_vis.bottom = clientPos.y + clientPos.height;
++	window_rect = window_vis = (RECTANGLE_16){
++		.right = clientPos.width,
++		.bottom = clientPos.height,
++	};
+ 
+ 	window_order_info.fieldFlags = WINDOW_ORDER_TYPE_WINDOW |
+ 				       WINDOW_ORDER_STATE_NEW;
+@@ -1814,8 +1814,8 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+ 	window_state_order.TaskbarButton = 1;
+ 
+ 	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_CLIENT_AREA_OFFSET;
+-	window_state_order.clientOffsetX = 0;
+-	window_state_order.clientOffsetY = 0;
++	window_state_order.clientOffsetX = clientPos.x;
++	window_state_order.clientOffsetY = clientPos.y;
+ 
+ 	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_CLIENT_AREA_SIZE;
+ 	window_state_order.clientAreaWidth = clientPos.width;
+@@ -1838,8 +1838,8 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+ 	window_state_order.windowRects = &window_rect;
+ 
+ 	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_VIS_OFFSET;
+-	window_state_order.visibleOffsetX = 0;
+-	window_state_order.visibleOffsetY = 0;
++	window_state_order.visibleOffsetX = clientPos.x;
++	window_state_order.visibleOffsetY = clientPos.y;
+ 
+ 	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_VISIBILITY;
+ 	window_state_order.numVisibilityRects = 1;
+@@ -2561,12 +2561,10 @@ rdp_rail_update_window(struct weston_surface *surface,
+ 							WINDOW_ORDER_FIELD_VISIBILITY |
+ 							WINDOW_ORDER_FIELD_CLIENT_AREA_SIZE;
+ 
+-			window_rect.top = window_vis.top = newClientPos.y;
+-			window_rect.left = window_vis.left = newClientPos.x;
+-			window_rect.right = window_vis.right = newClientPos.x +
+-							       newClientPos.width;
+-			window_rect.bottom = window_vis.bottom = newClientPos.y +
+-								 newClientPos.height;
++			window_rect = window_vis = (RECTANGLE_16){
++				.right = newClientPos.width,
++				.bottom = newClientPos.height,
++			};
+ 
+ 			window_state_order.windowWidth = newClientPos.width;
+ 			window_state_order.windowHeight = newClientPos.height;
+@@ -2644,11 +2642,16 @@ rdp_rail_update_window(struct weston_surface *surface,
+ 		if (rail_state->forceUpdateWindowState ||
+ 		    rail_state->clientPos.x != newClientPos.x ||
+ 		    rail_state->clientPos.y != newClientPos.y) {
+-			window_order_info.fieldFlags |=
+-				WINDOW_ORDER_FIELD_WND_OFFSET;
++			window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_WND_OFFSET |
++							WINDOW_ORDER_FIELD_CLIENT_AREA_OFFSET |
++							WINDOW_ORDER_FIELD_VIS_OFFSET;
+ 
+ 			window_state_order.windowOffsetX = newClientPos.x;
+ 			window_state_order.windowOffsetY = newClientPos.y;
++			window_state_order.clientOffsetX = newClientPos.x;
++			window_state_order.clientOffsetY = newClientPos.y;
++			window_state_order.visibleOffsetX = newClientPos.x;
++			window_state_order.visibleOffsetY = newClientPos.y;
+ 
+ 			rail_state->pos.x = newPos.x;
+ 			rail_state->pos.y = newPos.y;
+diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
+index dabb4a3..79f02ba 100644
+--- a/weston/rdprail-shell/shell.c
++++ b/weston/rdprail-shell/shell.c
+@@ -1242,6 +1242,62 @@ struct shell_workarea_change {
+ 	pixman_rectangle32_t new_workarea;
+ };
+ 
++static void
++limit_wayland_window_size(struct weston_desktop_surface *surface,
++			  const pixman_rectangle32_t *area,
++			  int32_t *width, int32_t *height)
++{
++	struct weston_size min_size = weston_desktop_surface_get_min_size(surface);
++
++	*width = MIN(*width, MAX((int32_t)area->width, min_size.width));
++	*height = MIN(*height, MAX((int32_t)area->height, min_size.height));
++}
++
++static bool
++fit_wayland_window_to_workarea(struct shell_surface *shsurf,
++			      const struct shell_workarea_change *change)
++{
++	const pixman_rectangle32_t *area = &change->new_workarea;
++	const pixman_rectangle32_t *old_area = &change->old_workarea;
++	struct weston_desktop_surface *surface = shsurf->desktop_surface;
++	struct weston_view *view = shsurf->view;
++	struct weston_geometry geometry;
++	struct weston_coord_global pos;
++	int32_t width, height, max_left, max_top;
++
++	/* Leave spanning windows and windows already larger than the old
++	 * work area under the user's control. */
++	if (view->surface->native_pixels || shsurf->snapped.is_snapped ||
++	    view->output_mask != (1u << change->output->id) ||
++	    !area->width || !area->height ||
++	    (area->width >= old_area->width && area->height >= old_area->height))
++		return false;
++
++	if (weston_desktop_surface_get_pending_maximized(surface) ||
++	    weston_desktop_surface_get_pending_fullscreen(surface) ||
++	    weston_desktop_surface_get_pending_resizing(surface))
++		return false;
++
++	geometry = weston_desktop_surface_get_geometry(surface);
++	width = geometry.width;
++	height = geometry.height;
++	if (width <= 0 || height <= 0 ||
++	    width > (int32_t)old_area->width || height > (int32_t)old_area->height)
++		return false;
++
++	limit_wayland_window_size(surface, area, &width, &height);
++	if (width != geometry.width || height != geometry.height)
++		weston_desktop_surface_set_size(surface, width, height);
++
++	pos = weston_view_get_pos_offset_global(view);
++	max_left = area->x + MAX(0, (int32_t)area->width - width);
++	max_top = area->y + MAX(0, (int32_t)area->height - height);
++	pos.c.x = MIN(MAX(pos.c.x + geometry.x, area->x), max_left) - geometry.x;
++	pos.c.y = MIN(MAX(pos.c.y + geometry.y, area->y), max_top) - geometry.y;
++	weston_view_set_position(view, pos);
++	return true;
++}
++
+ static struct weston_output *
+ get_output_containing(struct desktop_shell *shell, int x, int y)
+ {
+@@ -1293,6 +1349,9 @@ shell_reposition_view_on_workarea_change(struct weston_view *view, void *data)
+ 	if (rail_state)
+ 		rail_state->forceUpdateWindowState = true;
+ 
++	if (fit_wayland_window_to_workarea(shsurf, workarea_change))
++		return;
++
+ 	new_workarea_width = (int)workarea_change->new_workarea.width;
+ 	x = (int)view->geometry.pos_offset.x - (int)view->output->pos.c.x;
+ 	if (x + (new_workarea_width / 10) > new_workarea_width) {
+@@ -3321,6 +3380,7 @@ static void
+ set_maximized(struct shell_surface *shsurf, bool maximized)
+ {
+ 	struct weston_desktop_surface *desktop_surface = shsurf->desktop_surface;
++	bool was_maximized = weston_desktop_surface_get_pending_maximized(desktop_surface);
+ 	struct weston_surface *surface =
+ 		weston_desktop_surface_get_surface(shsurf->desktop_surface);
+ 	struct weston_surface_rail_state *rail_state =
+@@ -3333,7 +3393,7 @@ set_maximized(struct shell_surface *shsurf, bool maximized)
+ 	if (maximized) {
+ 		struct weston_output *output;
+ 
+-		if (rail_state) {
++		if (rail_state && !was_maximized) {
+ 			/* a window created maximized has a normal previous state */
+ 			shsurf->saved_showstate = weston_surface_is_mapped(surface) ?
+ 				rail_state->showState : RDP_WINDOW_SHOW;
+@@ -3375,6 +3435,20 @@ set_maximized(struct shell_surface *shsurf, bool maximized)
+ 	}
+ 
+ 	weston_desktop_surface_set_maximized(desktop_surface, maximized);
++	/* Give xdg-toplevel clients the saved size on restore. A zero size
++	 * can make them start a client-side resize of their own. */
++	if (!maximized && was_maximized && rail_state &&
++	    shsurf->maximized.saved_width > 0 && shsurf->maximized.saved_height > 0) {
++		pixman_rectangle32_t area;
++		int32_t width = shsurf->maximized.saved_width;
++		int32_t height = shsurf->maximized.saved_height;
++
++		get_output_work_area(shsurf->shell, shsurf->output, &area);
++		if (area.width && area.height)
++			limit_wayland_window_size(desktop_surface, &area, &width, &height);
++		weston_desktop_surface_set_size(desktop_surface, width, height);
++		return;
++	}
+ 	set_shsurf_size_maximized_or_fullscreen(shsurf, maximized, false);
+ }
+ 

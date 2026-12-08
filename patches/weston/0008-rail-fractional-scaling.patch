@@ -4,8 +4,12 @@ Advertise fractional-scale-v1 for live HiDef RAIL output scale changes.
 Publish the primary monitor DPI through Xft.dpi for new X11 processes.
 
 Advertise rounded-up integer buffer scales to legacy Wayland clients.
-Downsample the larger buffers in Weston before sending RAIL or VAIL
-pixels, using the actual display scale for window and input geometry.
+Complete per-client xdg-output v2 updates when switching those clients to
+the rounded scale, so they apply the new wl_output scale. Keep maximized
+RAIL bounds at the physical work-area size during live scale changes while
+client surfaces transition from the previous logical size. Downsample larger
+buffers in Weston before sending RAIL or VAIL pixels, using the actual
+display scale for window and input geometry.
 
 diff --git a/weston/frontend/main.c b/weston/frontend/main.c
 index f028b10..4572c87 100644
@@ -1170,3 +1174,67 @@ index 84a601d..df9a7d1 100644
  bool
  weston_renderer_resize_output(struct weston_output *output,
  			      const struct weston_size *fb_size,
+
+diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+--- a/weston/libweston/backend-rdp/rdprail.c
++++ b/weston/libweston/backend-rdp/rdprail.c
+@@ -2196,6 +2196,32 @@
+ 	BOOL isUpdatePending;
+ };
+ 
++static void
++rdp_rail_maximized_window_bounds(struct weston_output *output,
++				 struct weston_rdp_rail_window_pos *pos)
++{
++	struct weston_head *base = weston_output_get_first_head(output);
++	struct rdp_head *head = base ? to_rdp_head(base) : NULL;
++	pixman_rectangle32_t area;
++
++	if (!head || !head->config.width || !head->config.height)
++		return;
++
++	area = head->workareaClient;
++	if (!area.width || !area.height)
++		area = (pixman_rectangle32_t){
++			.x = head->config.x,
++			.y = head->config.y,
++			.width = head->config.width,
++			.height = head->config.height,
++		};
++
++	pos->x = area.x;
++	pos->y = area.y;
++	pos->width = area.width;
++	pos->height = area.height;
++}
++
+ static int
+ rdp_rail_update_window(struct weston_surface *surface,
+ 		       struct update_window_iter_data *iter_data)
+@@ -2352,6 +2378,11 @@
+ 		}
+ 	}
+ 
++	/* A maximized client can still have a buffer sized for the previous
++	 * logical work area during a live DPI change. */
++	if (rail_state->showState_requested == RDP_WINDOW_SHOW_MAXIMIZED)
++		rdp_rail_maximized_window_bounds(surface->output, &newClientPos);
++
+ 	/* Refresh the remote window when its output scale changes. */
+ 	uint32_t output_scale = weston_output_get_preferred_scale(surface->output);
+ 	if (rail_state->output_scale != output_scale) {
+
+diff --git a/weston/libweston/compositor.c b/weston/libweston/compositor.c
+--- a/weston/libweston/compositor.c
++++ b/weston/libweston/compositor.c
+@@ -678,6 +678,11 @@
+ 					     weston_output_get_client_scale(head->output, resource));
+ 			wl_output_send_done(resource);
+ 		}
++		wl_resource_for_each(resource, &head->xdg_output_resource_list) {
++			if (wl_resource_get_client(resource) == wlclient &&
++			    wl_resource_get_version(resource) < 3)
++				zxdg_output_v1_send_done(resource);
++		}
+ 	}
+ }
