@@ -78,6 +78,8 @@ backend helpers. The port adds the following per-window components.
 | `protocol/weston-rdprail-shell.xml` | Connects the shell to its focus-proxy helper |
 | libweston surface and layer changes | Per-surface RAIL state and labels, plus a shell layer for popup UI |
 
+Internal API version may change, but does not affect X11/Wayland client. See [this](./api-version.md) if you need to.
+
 ## 4. FreeRDP fork vs forky freerdp3 3.33.1
 
 Vendor = `microsoft/FreeRDP-mirror` `working`, based on **FreeRDP 2.4.0**
@@ -132,9 +134,8 @@ z-order sync, snap arrange, shadow remoting, persistent rail seat, clipboard
 redirection, audio playback/capture); WSLGd does not need to pass any command
 line option.
 
-Upstream forky's frontend has neither this block nor the audio channel code, so
-a straight port silently disables all of these features.  The port therefore
-restores:
+The base RAIL patch restores the configuration and audio support that the
+forky frontend needs to run WSLg.
 
 - `frontend/main.c`: `read_rdp_config_bool/int()` + the full `WESTON_RDP_*`
   block (same names/defaults as the WSLg fork) and the matching defaults in

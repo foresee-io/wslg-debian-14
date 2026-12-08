@@ -1927,7 +1927,16 @@ diff -ruN base/weston/frontend/xwayland.c new/weston/frontend/xwayland.c
 diff -ruN base/weston/include/libweston/backend-rdp.h new/weston/include/libweston/backend-rdp.h
 --- base/weston/include/libweston/backend-rdp.h	2026-10-26 09:24:09.000000000 +0000
 +++ new/weston/include/libweston/backend-rdp.h	2026-12-02 18:02:46.000000000 +0000
-@@ -56,6 +56,9 @@
+@@ -42,6 +42,8 @@
+ 	int32_t width;
+ 	int32_t height;
+ 	uint32_t desktop_scale;
++	bool is_primary;
++	bool is_rail;
+ };
+ 
+ struct weston_rdp_output_api {
+@@ -56,6 +58,9 @@
  
  	/** disable output resize */
  	void (*disable_output_resize)(struct weston_output *output);
@@ -1937,7 +1946,7 @@ diff -ruN base/weston/include/libweston/backend-rdp.h new/weston/include/libwest
  };
  
  static inline const struct weston_rdp_output_api *
-@@ -68,6 +71,219 @@
+@@ -68,6 +73,224 @@
  	return (const struct weston_rdp_output_api *)api;
  }
  
@@ -1958,11 +1967,13 @@ diff -ruN base/weston/include/libweston/backend-rdp.h new/weston/include/libwest
 +
 +	/** Move a window.
 +	 */
-+	void (*request_window_move)(struct weston_surface *surface, int x, int y, int width, int height);
++	void (*request_window_move)(struct weston_surface *surface,
++				    struct weston_coord_global pos, int width, int height);
 +
 +	/** Snap a window.
 +	 */
-+	void (*request_window_snap)(struct weston_surface *surface, int x, int y, int width, int height);
++	void (*request_window_snap)(struct weston_surface *surface,
++				    struct weston_coord_global pos, int width, int height);
 +
 +	/** Activate a window.
 +	 */
@@ -2003,7 +2014,7 @@ diff -ruN base/weston/include/libweston/backend-rdp.h new/weston/include/libwest
 +	void (*request_window_minmax_info)(struct weston_surface *surface);
 +};
 +
-+#define WESTON_RDPRAIL_API_NAME "weston_rdprail_api_v1"
++#define WESTON_RDPRAIL_API_NAME "weston_rdprail_api_v2"
 +
 +struct weston_rdprail_app_list_data {
 +	bool inSync;
@@ -2074,6 +2085,9 @@ diff -ruN base/weston/include/libweston/backend-rdp.h new/weston/include/libwest
 +	/** Notify window proxy surface
 +	 */
 +	void (*notify_window_proxy_surface)(struct weston_surface *proxy_surface);
++
++	/** Send the minimize order independently of output repaints. */
++	void (*notify_window_minimized)(struct weston_surface *surface);
 +};
 +
 +static inline const struct weston_rdprail_api *
@@ -2157,7 +2171,7 @@ diff -ruN base/weston/include/libweston/backend-rdp.h new/weston/include/libwest
  #define WESTON_RDP_BACKEND_CONFIG_VERSION 3
  
  typedef void *(*rdp_audio_in_setup)(struct weston_compositor *c, void *vcm);
-@@ -95,6 +311,29 @@
+@@ -95,6 +318,29 @@
  	rdp_audio_out_setup audio_out_setup;
  	rdp_audio_out_teardown audio_out_teardown;
  	char *nla_ntlm_db;
@@ -2518,7 +2532,16 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  static void
  rdp_head_get_monitor(struct weston_head *base,
  		     struct weston_rdp_monitor *monitor)
-@@ -586,6 +665,8 @@
+@@ -416,6 +495,8 @@
+ 	monitor->width = h->config.width;
+ 	monitor->height = h->config.height;
+ 	monitor->desktop_scale = h->config.attributes.desktopScaleFactor;
++	monitor->is_primary = h->config.is_primary;
++	monitor->is_rail = false;
+ }
+ 
+ static bool
+@@ -586,6 +667,8 @@
  	output->buffer = NULL;
  	rdp_renderer_output_destroy(base);
  	wl_event_source_remove(output->finish_frame_timer);
@@ -2527,7 +2550,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	return 0;
  }
-@@ -726,6 +807,14 @@
+@@ -726,6 +809,14 @@
  		b->verbose = NULL;
  	}
  
@@ -2542,7 +2565,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	wl_list_remove(&b->base.link);
  
  	wl_list_for_each_safe(base, next, &ec->head_list, compositor_link) {
-@@ -785,8 +874,10 @@
+@@ -785,8 +876,10 @@
  static BOOL
  rdp_peer_context_new(freerdp_peer* client, RdpPeerContext* context)
  {
@@ -2553,7 +2576,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	context->loop_task_event_source_fd = -1;
  	context->loop_task_event_source = NULL;
-@@ -810,20 +901,15 @@
+@@ -810,20 +903,15 @@
  
  	context->nsc_context = nsc_context_new();
  	if (!context->nsc_context)
@@ -2577,7 +2600,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  }
  
  static void
-@@ -834,8 +920,18 @@
+@@ -834,8 +922,18 @@
  
  	if (!context)
  		return;
@@ -2596,7 +2619,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	wl_list_remove(&context->item.link);
  
-@@ -852,16 +948,34 @@
+@@ -852,16 +950,34 @@
  
  	rdp_clipboard_destroy(context);
  
@@ -2633,7 +2656,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	}
  
  	Stream_Free(context->encode_stream, TRUE);
-@@ -884,7 +998,7 @@
+@@ -884,7 +1000,7 @@
  
  	if (peerCtx && peerCtx->vcm)
  	{
@@ -2642,7 +2665,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  			weston_log("failed to check FreeRDP WTS VC file descriptor for %p\n", client);
  			goto out_clean;
  		}
-@@ -1118,10 +1232,12 @@
+@@ -1118,10 +1234,12 @@
  	int width, height;
  	const char *cl_hostname;
  	BOOL audio_playback, audio_capture;
@@ -2655,7 +2678,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	output = rdp_get_first_output(b);
  	settings = client->context->settings;
  
-@@ -1135,56 +1251,124 @@
+@@ -1135,56 +1253,124 @@
  		freerdp_settings_set_bool(settings, FreeRDP_CompressionEnabled, FALSE);
  	}
  
@@ -2809,7 +2832,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	/* when here it's the first reactivation, we need to setup a little more */
  	rdp_debug(b, "kbd_layout:0x%x kbd_type:0x%x kbd_subType:0x%x kbd_functionKeys:0x%x\n",
-@@ -1211,17 +1395,32 @@
+@@ -1211,17 +1397,32 @@
  		snprintf(seat_name, sizeof(seat_name), "RDP peer @%s",
  			 freerdp_settings_get_string(settings, FreeRDP_ClientAddress));
  
@@ -2848,7 +2871,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	/* Initialize RDP clipboard after seat is initialized */
  	if (freerdp_settings_get_bool(settings, FreeRDP_RedirectClipboard))
-@@ -1230,12 +1429,15 @@
+@@ -1230,12 +1431,15 @@
  
  	peersItem->flags |= RDP_PEER_ACTIVATED;
  
@@ -2869,7 +2892,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	return TRUE;
  
-@@ -1243,11 +1445,18 @@
+@@ -1243,11 +1447,18 @@
  
  	rdp_clipboard_destroy(peerCtx);
  
@@ -2890,7 +2913,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	return FALSE;
  }
-@@ -1281,7 +1490,7 @@
+@@ -1281,7 +1492,7 @@
  	         work when window lays across more than 2 monitors and each monitor has
  	         different scaling. In such case, hit test to that window area on
  	         non primary-resident monitor (surface->output) dosn't work. */
@@ -2899,7 +2922,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  		struct weston_pointer_motion_event event;
  
  		pos.c = weston_coord(sx, sy);
-@@ -1292,6 +1501,8 @@
+@@ -1292,6 +1503,8 @@
  						 WESTON_POINTER_MOTION_ABS,
  						 &pos, NULL, NULL);
  		notify_motion(&event);
@@ -2908,7 +2931,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  		return TRUE;
  	}
  	return FALSE;
-@@ -1438,6 +1649,16 @@
+@@ -1438,6 +1651,16 @@
  
  	dump_mouseinput(peerContext, flags, x, y, false);
  
@@ -2925,7 +2948,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	/* Per RDP spec, the x,y position is valid on all input mouse messages,
  	 * except for PTR_FLAGS_WHEEL and PTR_FLAGS_HWHEEL event. Take the opportunity
  	 * to resample our x,y position even when PTR_FLAGS_MOVE isn't explicitly set,
-@@ -1450,9 +1671,9 @@
+@@ -1450,9 +1673,9 @@
  	}
  
  	if (flags & PTR_FLAGS_BUTTON1)
@@ -2937,7 +2960,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	else if (flags & PTR_FLAGS_BUTTON3)
  		button = BTN_MIDDLE;
  
-@@ -1499,12 +1720,18 @@
+@@ -1499,12 +1722,18 @@
  	RdpPeerContext *peerContext = (RdpPeerContext *)input->context;
  	uint32_t button = 0;
  	bool need_frame = false;
@@ -2958,7 +2981,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	if (flags & PTR_XFLAGS_BUTTON1)
  		button = BTN_SIDE;
  	else if (flags & PTR_XFLAGS_BUTTON2)
-@@ -1529,20 +1756,6 @@
+@@ -1529,20 +1758,6 @@
  		need_frame = true;
  	}
  
@@ -2979,7 +3002,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	if (need_frame)
  		notify_pointer_frame(peerContext->item.seat);
  
-@@ -1574,11 +1787,19 @@
+@@ -1574,11 +1789,19 @@
  			value |= WESTON_NUM_LOCK;
  		if (flags & KBD_SYNC_CAPS_LOCK)
  			value |= WESTON_CAPS_LOCK;
@@ -3002,7 +3025,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	rdp_full_refresh(client, output);
  
  	return TRUE;
-@@ -1588,10 +1809,13 @@
+@@ -1588,10 +1811,13 @@
  static BOOL
  xf_input_keyboard_event(rdpInput *input, UINT16 flags, XF_KEV_CODE_TYPE code)
  {
@@ -3017,7 +3040,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	bool send_release_key = false;
  	int notify = 0;
  	struct timespec time;
-@@ -1618,8 +1842,21 @@
+@@ -1618,8 +1844,21 @@
  
  	if (notify) {
  		full_code = code;
@@ -3040,7 +3063,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  		/* Korean keyboard support:
  		 * WinPR's GetVirtualKeyCodeFromVirtualScanCode() can't handle hangul/hanja keys
-@@ -1660,18 +1897,41 @@
+@@ -1660,18 +1899,41 @@
  
  		/*weston_log("code=%x ext=%d vk_code=%x scan_code=%x\n", code, (flags & KBD_FLAGS_EXTENDED) ? 1 : 0,
  				vk_code, scan_code);*/
@@ -3089,7 +3112,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  		}
  	}
  
-@@ -1730,13 +1990,18 @@
+@@ -1730,13 +1992,18 @@
  	rdp_debug(b, "  HiDefRemoteApp:%d\n",
  		  freerdp_settings_get_bool(settings, FreeRDP_HiDefRemoteApp));
  
@@ -3114,7 +3137,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	if (freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount) > RDP_MAX_MONITOR) {
  		weston_log("Client reports more monitors then expected:(%d)\n",
-@@ -1809,10 +2074,11 @@
+@@ -1809,10 +2076,11 @@
  	client->ContextSize = sizeof(RdpPeerContext);
  	client->ContextNew = (psPeerContextNew)rdp_peer_context_new;
  	client->ContextFree = (psPeerContextFree)rdp_peer_context_free;
@@ -3128,7 +3151,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	settings = client->context->settings;
  #if USE_FREERDP_VERSION >= 3
-@@ -1920,6 +2186,26 @@
+@@ -1920,6 +2188,26 @@
  		goto error_initialize;
  	}
  
@@ -3155,7 +3178,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	freerdp_settings_set_uint32(settings, FreeRDP_OsMajorType, OSMAJORTYPE_UNIX);
  	freerdp_settings_set_uint32(settings, FreeRDP_OsMinorType, OSMINORTYPE_PSEUDO_XSERVER);
  	freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
-@@ -1928,7 +2214,21 @@
+@@ -1928,7 +2216,21 @@
  	freerdp_settings_set_bool(settings, FreeRDP_NSCodec, TRUE);
  	freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE);
  	freerdp_settings_set_bool(settings, FreeRDP_SurfaceFrameMarkerEnabled, TRUE);
@@ -3178,7 +3201,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	freerdp_settings_set_bool(settings, FreeRDP_HasExtendedMouseEvent, TRUE);
  	freerdp_settings_set_bool(settings, FreeRDP_HasHorizontalWheel, TRUE);
  
-@@ -1936,10 +2236,7 @@
+@@ -1936,10 +2238,7 @@
  	client->PostConnect = xf_peer_post_connect;
  	client->Activate = xf_peer_activate;
  
@@ -3190,7 +3213,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	client->context->update->SuppressOutput = (pSuppressOutput)xf_suppress_output;
  
-@@ -1975,13 +2272,22 @@
+@@ -1975,13 +2274,22 @@
  	for ( ; i < (int)ARRAY_LENGTH(peerCtx->events); i++)
  		peerCtx->events[i] = 0;
  
@@ -3215,7 +3238,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  error_dispatch_initialize:
  	for (i = 0; i < (int)ARRAY_LENGTH(peerCtx->events); i++) {
  		if (peerCtx->events[i]) {
-@@ -1997,6 +2303,7 @@
+@@ -1997,6 +2305,7 @@
  
  error_initialize:
  	client->Close(client);
@@ -3223,7 +3246,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	return -1;
  }
  
-@@ -2017,6 +2324,8 @@
+@@ -2017,6 +2326,8 @@
  	rdp_head_get_monitor,
  	rdp_output_set_mode,
  	rdp_output_disable_resize,
@@ -3232,7 +3255,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  };
  
  static const uint32_t rdp_formats[] = {
-@@ -2024,6 +2333,83 @@
+@@ -2024,6 +2335,83 @@
  	DRM_FORMAT_ARGB8888,
  };
  
@@ -3316,7 +3339,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  static struct rdp_backend *
  rdp_backend_create(struct weston_compositor *compositor,
  		   struct weston_rdp_backend_config *config)
-@@ -2031,6 +2417,7 @@
+@@ -2031,6 +2419,7 @@
  	struct rdp_backend *b;
  	char *fd_str;
  	char *fd_tail;
@@ -3324,7 +3347,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	int fd, ret;
  
  	struct weston_head *base, *next;
-@@ -2046,6 +2433,18 @@
+@@ -2046,6 +2435,18 @@
  	b->vmconnect = config->vmconnect;
  	b->force_no_compression = config->force_no_compression;
  	b->remotefx_codec = config->remotefx_codec;
@@ -3343,7 +3366,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	b->audio_in_setup = config->audio_in_setup;
  	b->audio_in_teardown = config->audio_in_teardown;
  	b->audio_out_setup = config->audio_out_setup;
-@@ -2062,6 +2461,24 @@
+@@ -2062,6 +2463,24 @@
  						     NULL, NULL, NULL);
  
  	/* After here, rdp_debug() is ready to be used */
@@ -3368,7 +3391,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  
  	b->rdp_monitor_refresh_rate = config->refresh_rate * 1000;
  	rdp_debug(b, "RDP backend: WESTON_RDP_MONITOR_REFRESH_RATE: %d\n", b->rdp_monitor_refresh_rate);
-@@ -2075,6 +2492,27 @@
+@@ -2075,6 +2494,27 @@
  							    "Debug messages from RDP backend clipboard\n",
  							    NULL, NULL, NULL);
  
@@ -3396,7 +3419,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	wl_list_insert(&compositor->backend_list, &b->base.link);
  
  	if (config->server_cert && config->server_key) {
-@@ -2087,7 +2525,9 @@
+@@ -2087,7 +2527,9 @@
  	/* if we are listening for client connections on an external listener
  	 * fd, we don't need to enforce TLS or RDP security, since FreeRDP
  	 * will consider it to be a local connection */
@@ -3407,7 +3430,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	if (fd < 0 && !b->vmconnect) {
  		if (!b->rdp_key && (!b->server_cert || !b->server_key)) {
  			weston_log("the RDP compositor requires keys and an optional certificate for RDP or TLS security ("
-@@ -2163,7 +2603,18 @@
+@@ -2163,7 +2605,18 @@
  	compositor->capabilities |= WESTON_CAP_ARBITRARY_MODES;
  
  	if (!config->env_socket) {
@@ -3426,7 +3449,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  		b->listener->PeerAccepted = rdp_incoming_peer;
  		b->listener->param4 = b;
  		if (fd >= 0) {
-@@ -2204,6 +2655,9 @@
+@@ -2204,6 +2657,9 @@
  		goto err_listener;
  	}
  
@@ -3436,7 +3459,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdp.c new/weston/libweston/backend-r
  	return b;
  
  err_listener:
-@@ -2245,6 +2699,20 @@
+@@ -2245,6 +2701,20 @@
  	config->remotefx_codec = true;
  	config->external_listener_fd = -1;
  	config->refresh_rate = RDP_DEFAULT_FREQ;
@@ -4089,7 +4112,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdprail-string.h new/weston/libwesto
 diff -ruN base/weston/libweston/backend-rdp/rdprail.c new/weston/libweston/backend-rdp/rdprail.c
 --- base/weston/libweston/backend-rdp/rdprail.c	1970-01-01 00:00:00.000000000 +0000
 +++ new/weston/libweston/backend-rdp/rdprail.c	2026-12-02 18:02:46.000000000 +0000
-@@ -0,0 +1,5110 @@
+@@ -0,0 +1,5148 @@
 +/*
 + * Copyright © 2020 Microsoft
 + *
@@ -4482,9 +4505,11 @@ diff -ruN base/weston/libweston/backend-rdp/rdprail.c new/weston/libweston/backe
 +			snap_rect.y -= geometry.y;
 +			snap_rect.width += (surface->width - geometry.width);
 +			snap_rect.height += (surface->height - geometry.height);
++			struct weston_coord_global pos = {
++				.c = { snap_rect.x, snap_rect.y },
++			};
 +			api->request_window_snap(surface,
-+						 snap_rect.x,
-+						 snap_rect.y,
++						 pos,
 +						 snap_rect.width,
 +						 snap_rect.height);
 +			rail_state->forceUpdateWindowState = true;
@@ -4564,9 +4589,11 @@ diff -ruN base/weston/libweston/backend-rdp/rdprail.c new/weston/libweston/backe
 +				windowMoveRect.width += (surface->width - geometry.width);
 +				windowMoveRect.height += (surface->height - geometry.height);
 +			}
++			struct weston_coord_global pos = {
++				.c = { windowMoveRect.x, windowMoveRect.y },
++			};
 +			api->request_window_move(surface,
-+						 windowMoveRect.x,
-+						 windowMoveRect.y,
++						 pos,
 +						 windowMoveRect.width,
 +						 windowMoveRect.height);
 +			rail_state->forceUpdateWindowState = true;
@@ -7769,6 +7796,39 @@ diff -ruN base/weston/libweston/backend-rdp/rdprail.c new/weston/libweston/backe
 +	peer_ctx->is_window_zorder_dirty = true;
 +}
 +
++static void
++rdp_rail_notify_window_minimized(struct weston_surface *surface)
++{
++	struct rdp_backend *b = to_rdp_backend(surface->compositor);
++	struct weston_surface_rail_state *state = surface->backend_state;
++	freerdp_peer *client = b->rdp_peer;
++
++	if (!client || !state || state->error || !state->isWindowCreated ||
++	    state->showState == RDP_WINDOW_SHOW_MINIMIZED)
++		return;
++
++	assert_compositor_thread(b);
++
++	/* The minimized view has lost its output. An outstanding graphics
++	 * acknowledgment must not delay this window order either. */
++	WINDOW_ORDER_INFO info = {
++		.windowId = state->window_id,
++		.fieldFlags = WINDOW_ORDER_TYPE_WINDOW | WINDOW_ORDER_FIELD_SHOW,
++	};
++	WINDOW_STATE_ORDER order = { .showState = WINDOW_SHOW_MINIMIZED };
++	RdpPeerContext *peer = (RdpPeerContext *)client->context;
++	rdpUpdate *update = peer->_p.update;
++
++	update->BeginPaint(update->context);
++	update->window->WindowUpdate(update->context, &info, &order);
++	update->EndPaint(update->context);
++	client->DrainOutputBuffer(client);
++
++	state->showState = RDP_WINDOW_SHOW_MINIMIZED;
++	state->forceUpdateWindowState = true;
++	peer->is_window_zorder_dirty = true;
++}
++
 +void
 +rdp_rail_sync_window_status(freerdp_peer *client)
 +{
@@ -9022,6 +9082,7 @@ diff -ruN base/weston/libweston/backend-rdp/rdprail.c new/weston/libweston/backe
 +	.get_primary_output = rdp_rail_get_primary_output,
 +	.notify_window_zorder_change = rdp_rail_notify_window_zorder_change,
 +	.notify_window_proxy_surface = rdp_rail_notify_window_proxy_surface,
++	.notify_window_minimized = rdp_rail_notify_window_minimized,
 +};
 +
 +int
@@ -12438,29 +12499,36 @@ copy to weston/rdprail-shell/shell.c
  
  	view = get_default_view(surface);
  	if (!view)
-@@ -1629,6 +2285,13 @@
+@@ -1627,8 +2283,17 @@
+ 	assert(weston_surface_get_main_surface(view->surface) == view->surface);
+ 
  	shsurf = get_shell_surface(surface);
++	if (view->layer_link.layer == &shsurf->shell->minimized_layer ||
++	    (rail_state && rail_state->showState_requested == RDP_WINDOW_SHOW_MINIMIZED))
++		return;
++
  	current_ws = get_current_workspace(shsurf->shell);
  
 +	if (rail_state) {
-+		/* remember where to restore the window to */
-+		shsurf->saved_showstate = rail_state->showState;
-+		shsurf->saved_showstate_valid = true;
++		shsurf->showstate_before_minimize = rail_state->showState_requested;
 +		rail_state->showState_requested = RDP_WINDOW_SHOW_MINIMIZED;
 +	}
 +
  	weston_view_move_to_layer(view,
  				  &shsurf->shell->minimized_layer.view_list);
  
-@@ -1638,6 +2301,40 @@
- 	shell_surface_update_child_surface_layers(shsurf);
- }
+@@ -1636,6 +2301,32 @@
+ 	surface_keyboard_focus_lost(surface);
  
+ 	shell_surface_update_child_surface_layers(shsurf);
++	if (rail_state && shsurf->shell->rdprail_api)
++		shsurf->shell->rdprail_api->notify_window_minimized(surface);
++}
++
 +static void
 +set_unminimized(struct weston_surface *surface)
 +{
 +	struct shell_surface *shsurf;
-+	struct workspace *current_ws;
 +	struct weston_view *view;
 +	struct weston_surface_rail_state *rail_state =
 +		(struct weston_surface_rail_state *)surface->backend_state;
@@ -12476,24 +12544,13 @@ copy to weston/rdprail-shell/shell.c
 +
 +	shsurf = get_shell_surface(surface);
 +
-+	if (shsurf->saved_showstate_valid)
-+		rail_state->showState_requested = shsurf->saved_showstate;
-+	else
-+		rail_state->showState_requested = RDP_WINDOW_SHOW;
-+	shsurf->saved_showstate_valid = false;
-+
-+	current_ws = get_current_workspace(shsurf->shell);
-+
-+	weston_view_move_to_layer(view, &current_ws->layer.view_list);
-+
-+	shell_surface_update_child_surface_layers(shsurf);
++	rail_state->showState_requested = shsurf->showstate_before_minimize;
++	shell_surface_update_layer(shsurf);
 +	weston_view_schedule_repaint(view);
-+}
-+
+ }
  
- static struct desktop_shell *
- shell_surface_get_shell(struct shell_surface *shsurf)
-@@ -1780,6 +2477,22 @@
+ 
+@@ -1780,6 +2471,22 @@
  		wl_list_remove(&seat->pointer_focus_listener.link);
  		wl_list_init(&seat->pointer_focus_listener.link);
  	}
@@ -12516,7 +12573,7 @@ copy to weston/rdprail-shell/shell.c
  }
  
  static struct shell_seat *
-@@ -1824,6 +2537,7 @@
+@@ -1824,6 +2531,7 @@
  		wl_signal_add(&tool->focus_signal, &listener->base);
  	}
  
@@ -12524,7 +12581,7 @@ copy to weston/rdprail-shell/shell.c
  	shseat->caps_changed_listener.notify = shell_seat_caps_changed;
  	wl_signal_add(&seat->updated_caps_signal,
  		      &shseat->caps_changed_listener);
-@@ -1892,6 +2606,14 @@
+@@ -1892,6 +2600,14 @@
  
  	label = weston_desktop_surface_make_label(desktop_surface);
  	weston_surface_set_label(surface, label);
@@ -12539,7 +12596,7 @@ copy to weston/rdprail-shell/shell.c
  }
  
  /*
-@@ -1902,6 +2624,8 @@
+@@ -1902,6 +2618,8 @@
  desktop_surface_added(struct weston_desktop_surface *desktop_surface,
  		      void *shell)
  {
@@ -12548,7 +12605,7 @@ copy to weston/rdprail-shell/shell.c
  	struct weston_desktop_client *client =
  		weston_desktop_surface_get_client(desktop_surface);
  	struct wl_client *wl_client =
-@@ -1910,6 +2634,7 @@
+@@ -1910,6 +2628,7 @@
  	struct shell_surface *shsurf;
  	struct weston_surface *surface =
  		weston_desktop_surface_get_surface(desktop_surface);
@@ -12556,7 +12613,7 @@ copy to weston/rdprail-shell/shell.c
  	char *label;
  
  	view = weston_desktop_surface_create_view(desktop_surface);
-@@ -1925,7 +2650,7 @@
+@@ -1925,7 +2644,7 @@
  		return;
  	}
  
@@ -12565,7 +12622,7 @@ copy to weston/rdprail-shell/shell.c
  	shsurf->unresponsive = 0;
  	shsurf->saved_position_valid = false;
  	shsurf->saved_rotation_valid = false;
-@@ -1934,7 +2659,7 @@
+@@ -1934,7 +2653,7 @@
  	shsurf->fullscreen.black_view = NULL;
  
  	shell_surface_set_output(
@@ -12574,7 +12631,7 @@ copy to weston/rdprail-shell/shell.c
  
  	wl_signal_init(&shsurf->destroy_signal);
  
-@@ -1956,10 +2681,23 @@
+@@ -1956,10 +2675,23 @@
  	label = weston_desktop_surface_make_label(desktop_surface);
  	weston_surface_set_label(surface, label);
  
@@ -12598,7 +12655,7 @@ copy to weston/rdprail-shell/shell.c
  }
  
  static void
-@@ -1975,6 +2713,14 @@
+@@ -1975,6 +2707,14 @@
  	if (!shsurf)
  		return;
  
@@ -12613,7 +12670,7 @@ copy to weston/rdprail-shell/shell.c
  	wl_list_for_each(seat, &shsurf->shell->compositor->seat_list, link) {
  		struct shell_seat *shseat = get_shell_seat(seat);
  		/* activate() controls the focused surface activation and
-@@ -2058,10 +2804,26 @@
+@@ -2058,10 +2798,26 @@
  {
  	struct weston_geometry geometry;
  	struct weston_coord_surface offs;
@@ -12640,7 +12697,7 @@ copy to weston/rdprail-shell/shell.c
  	offs = weston_coord_surface(-geometry.x, -geometry.y,
  				    shsurf->view->surface);
  
-@@ -2077,6 +2839,30 @@
+@@ -2077,6 +2833,30 @@
  }
  
  static void
@@ -12671,7 +12728,7 @@ copy to weston/rdprail-shell/shell.c
  map(struct desktop_shell *shell, struct shell_surface *shsurf)
  {
  	struct weston_surface *surface =
-@@ -2091,6 +2877,9 @@
+@@ -2091,6 +2871,9 @@
  		set_maximized_position(shell, shsurf);
  	} else if (shsurf->xwayland.is_set) {
  		set_position_from_xwayland(shsurf);
@@ -12681,7 +12738,7 @@ copy to weston/rdprail-shell/shell.c
  	} else {
  		weston_view_set_initial_position(shsurf->view, shell);
  	}
-@@ -2101,6 +2890,7 @@
+@@ -2101,6 +2884,7 @@
  	/* Surface stacking order, see also activate(). */
  	shell_surface_update_layer(shsurf);
  
@@ -12689,7 +12746,7 @@ copy to weston/rdprail-shell/shell.c
  	if (shsurf->state.maximized) {
  		struct weston_output *w_output = NULL;
  
-@@ -2185,11 +2975,25 @@
+@@ -2185,11 +2969,25 @@
  	    was_maximized == shsurf->state.maximized)
  	    return;
  
@@ -12717,7 +12774,7 @@ copy to weston/rdprail-shell/shell.c
  	if ((shsurf->state.fullscreen || shsurf->state.maximized) &&
  	    !shsurf->saved_position_valid) {
  		shsurf->saved_pos = weston_view_get_pos_offset_global(shsurf->view);
-@@ -2220,6 +3024,11 @@
+@@ -2220,6 +3018,11 @@
  		if (surface->output)
  			w_output = shsurf->output->output;
  		surface->output = w_output;
@@ -12729,7 +12786,7 @@ copy to weston/rdprail-shell/shell.c
  	} else {
  		struct weston_coord_surface offset = buf_offset;
  		struct weston_coord_global pos;
-@@ -2268,9 +3077,20 @@
+@@ -2268,9 +3071,20 @@
  	struct weston_desktop_surface *desktop_surface = shsurf->desktop_surface;
  	struct weston_surface *surface =
  		weston_desktop_surface_get_surface(shsurf->desktop_surface);
@@ -12750,7 +12807,7 @@ copy to weston/rdprail-shell/shell.c
  		/* handle clients launching in fullscreen */
  		if (output == NULL && !weston_surface_is_mapped(surface)) {
  			/* Set the output to the one that has focus currently. */
-@@ -2287,6 +3107,7 @@
+@@ -2287,6 +3101,7 @@
  	} else {
  		int width;
  		int height;
@@ -12758,7 +12815,7 @@ copy to weston/rdprail-shell/shell.c
  
  		width = 0;
  		height = 0;
-@@ -2296,14 +3117,28 @@
+@@ -2296,14 +3111,28 @@
  		 * we land here here when we're back from fullscreen and we
  		 * were previously maximized: rather than sending (0, 0) send
  		 * the area of the output minus the panels */
@@ -12790,7 +12847,7 @@ copy to weston/rdprail-shell/shell.c
  	}
  
  }
-@@ -2392,10 +3227,20 @@
+@@ -2392,10 +3221,20 @@
  
  	if (parent) {
  		shsurf_parent = weston_desktop_surface_get_user_data(parent);
@@ -12813,7 +12870,7 @@ copy to weston/rdprail-shell/shell.c
  	}
  }
  
-@@ -2416,6 +3261,9 @@
+@@ -2416,6 +3255,9 @@
  	struct weston_desktop_surface *desktop_surface = shsurf->desktop_surface;
  	struct weston_surface *surface =
  		weston_desktop_surface_get_surface(shsurf->desktop_surface);
@@ -12823,7 +12880,7 @@ copy to weston/rdprail-shell/shell.c
  
  	if (weston_desktop_surface_get_fullscreen(desktop_surface))
  		return;
-@@ -2423,6 +3271,26 @@
+@@ -2423,6 +3265,26 @@
  	if (maximized) {
  		struct weston_output *output;
  
@@ -12850,7 +12907,7 @@ copy to weston/rdprail-shell/shell.c
  		if (!weston_surface_is_mapped(surface))
  			output = weston_shell_utils_get_focused_output(surface->compositor);
  		else
-@@ -2430,9 +3298,20 @@
+@@ -2430,9 +3292,20 @@
  
  		shell_surface_set_output(shsurf, output);
  
@@ -12873,7 +12930,7 @@ copy to weston/rdprail-shell/shell.c
  	weston_desktop_surface_set_maximized(desktop_surface, maximized);
  	set_shsurf_size_maximized_or_fullscreen(shsurf, maximized, false);
  }
-@@ -2587,6 +3466,11 @@
+@@ -2587,6 +3460,11 @@
  	*y = shsurf->view->geometry.pos_offset.y;
  }
  
@@ -12885,7 +12942,7 @@ copy to weston/rdprail-shell/shell.c
  static const struct weston_desktop_api shell_desktop_api = {
  	.struct_size = sizeof(struct weston_desktop_api),
  	.surface_added = desktop_surface_added,
-@@ -2598,6 +3482,8 @@
+@@ -2598,6 +3476,8 @@
  	.fullscreen_requested = desktop_surface_fullscreen_requested,
  	.maximized_requested = desktop_surface_maximized_requested,
  	.minimized_requested = desktop_surface_minimized_requested,
@@ -12894,7 +12951,7 @@ copy to weston/rdprail-shell/shell.c
  	.ping_timeout = desktop_surface_ping_timeout,
  	.pong = desktop_surface_pong,
  	.set_xwayland_position = desktop_surface_set_xwayland_position,
-@@ -2829,7 +3715,7 @@
+@@ -2829,7 +3709,7 @@
  	assert(!shell->lock_view);
  	shell->lock_view = weston_view_create(surface);
  	weston_shell_utils_center_on_output(shell->lock_view,
@@ -12903,7 +12960,7 @@ copy to weston/rdprail-shell/shell.c
  	weston_view_move_to_layer(shell->lock_view,
  				  &shell->lock_layer.view_list);
  	shell_fade(shell, FADE_IN);
-@@ -3495,6 +4381,10 @@
+@@ -3495,6 +4375,10 @@
  	 * order as appropriate. */
  	shell_surface_update_layer(shsurf);
  
@@ -12914,7 +12971,7 @@ copy to weston/rdprail-shell/shell.c
  	if (shell->focus_animation_type != ANIMATION_NONE) {
  		assert(shell->focus_animation_type == ANIMATION_DIM_LAYER);
  		ws = get_current_workspace(shell);
-@@ -3883,34 +4773,15 @@
+@@ -3883,34 +4767,15 @@
  	struct weston_compositor *compositor = shell->compositor;
  	int32_t range_x, range_y;
  	int32_t x, y;
@@ -12954,7 +13011,7 @@ copy to weston/rdprail-shell/shell.c
  	if (!target_output) {
  		pos.c = weston_coord(10 + random() % 400,
  				     10 + random() % 400);
-@@ -3968,8 +4839,6 @@
+@@ -3968,8 +4833,6 @@
  	return false;
  }
  
@@ -12963,7 +13020,7 @@ copy to weston/rdprail-shell/shell.c
  static void
  respawn_desktop_shell_process(struct desktop_shell *shell)
  {
-@@ -4023,6 +4892,9 @@
+@@ -4023,6 +4886,9 @@
  {
  	struct desktop_shell *shell = data;
  
@@ -12973,7 +13030,7 @@ copy to weston/rdprail-shell/shell.c
  	shell->child.client = wet_client_start(shell->compositor,
  					       shell->client);
  
-@@ -4050,8 +4922,67 @@
+@@ -4050,8 +4916,67 @@
  }
  
  static void
@@ -13043,7 +13100,7 @@ copy to weston/rdprail-shell/shell.c
  {
  	struct desktop_shell *shell = data;
  	struct wl_resource *resource;
-@@ -4346,16 +5277,12 @@
+@@ -4346,16 +5271,12 @@
  		weston_view_set_position(view, pos);
  	} else {
  		weston_view_geometry_dirty(view);
@@ -13063,7 +13120,7 @@ copy to weston/rdprail-shell/shell.c
  }
  
  void
-@@ -4391,6 +5318,9 @@
+@@ -4391,6 +5312,9 @@
  		shell_for_each_layer(shell, shell_output_changed_move_layer, NULL);
  	}
  
@@ -13073,7 +13130,7 @@ copy to weston/rdprail-shell/shell.c
  	if (shell_output->panel_surface) {
  		wl_list_remove(&shell_output->panel_surface_listener.link);
  		shell_output->panel_surface->committed_private = NULL;
-@@ -4460,6 +5390,10 @@
+@@ -4460,6 +5384,10 @@
  	struct weston_output *output = (struct weston_output *)data;
  	struct shell_output *sh_output = weston_output_get_shell_private(output);
  
@@ -13084,7 +13141,7 @@ copy to weston/rdprail-shell/shell.c
  	handle_output_resized_shsurfs(shell);
  
  	shell_resize_surface_to_output(shell, sh_output->background_surface, output);
-@@ -4480,11 +5414,34 @@
+@@ -4480,11 +5408,34 @@
  
  	shell_output->output = output;
  	shell_output->shell = shell;
@@ -13119,7 +13176,7 @@ copy to weston/rdprail-shell/shell.c
  	if (!shell->disallow_output_changed_move && wl_list_length(&shell->output_list) == 1)
  		shell_for_each_layer(shell,
  				     shell_output_changed_move_layer, NULL);
-@@ -4655,11 +5612,35 @@
+@@ -4655,11 +5606,35 @@
  	desktop_shell_destroy_layer(&shell->minimized_layer);
  	desktop_shell_destroy_layer(&shell->fullscreen_layer);
  
@@ -13155,7 +13212,7 @@ copy to weston/rdprail-shell/shell.c
  shell_add_bindings(struct weston_compositor *ec, struct desktop_shell *shell)
  {
  	uint32_t mod;
-@@ -4669,6 +5650,11 @@
+@@ -4669,6 +5644,11 @@
  					          MODIFIER_CTRL | MODIFIER_ALT,
  					          terminate_binding, ec);
  
@@ -13167,7 +13224,7 @@ copy to weston/rdprail-shell/shell.c
  	/* fixed bindings */
  	weston_compositor_add_button_binding(ec, BTN_LEFT, 0,
  					     click_to_activate_binding,
-@@ -4787,6 +5773,14 @@
+@@ -4787,6 +5767,14 @@
  
  	shell->compositor = ec;
  
@@ -13182,7 +13239,7 @@ copy to weston/rdprail-shell/shell.c
  	if (!weston_compositor_add_destroy_listener_once(ec,
  							 &shell->destroy_listener,
  							 shell_destroy)) {
-@@ -4837,6 +5831,10 @@
+@@ -4837,6 +5825,10 @@
  	if (!shell_configuration(shell))
  		return -1;
  
@@ -13193,7 +13250,7 @@ copy to weston/rdprail-shell/shell.c
  	workspace_create(shell);
  
  	shell->desktop = weston_desktop_create(ec, &shell_desktop_api, shell);
-@@ -4848,13 +5846,22 @@
+@@ -4848,13 +5840,22 @@
  			     shell, bind_desktop_shell) == NULL)
  		return -1;
  
@@ -13216,7 +13273,7 @@ copy to weston/rdprail-shell/shell.c
  	wl_event_loop_add_idle(loop, launch_desktop_shell_process, shell);
  
  	wl_list_for_each(seat, &ec->seat_list, link)
-@@ -4875,5 +5882,740 @@
+@@ -4875,5 +5876,738 @@
  
  	clock_gettime(CLOCK_MONOTONIC, &shell->startup_time);
  
@@ -13480,7 +13537,7 @@ copy to weston/rdprail-shell/shell.c
 +	if (!shsurf || !rail_state)
 +		return;
 +
-+	if (rail_state->showState == RDP_WINDOW_SHOW_MINIMIZED) {
++	if (rail_state->showState_requested == RDP_WINDOW_SHOW_MINIMIZED) {
 +		set_unminimized(surface);
 +	} else if (shsurf->snapped.is_snapped) {
 +		/* saved_width/height are in window geometry coordinates */
@@ -13546,7 +13603,7 @@ copy to weston/rdprail-shell/shell.c
 +}
 +
 +static void
-+rail_request_window_move(struct weston_surface *surface, int x, int y,
++rail_request_window_move(struct weston_surface *surface, struct weston_coord_global pos,
 +			 int width, int height)
 +{
 +	struct weston_view *view = get_default_view(surface);
@@ -13568,12 +13625,11 @@ copy to weston/rdprail-shell/shell.c
 +			width, height);
 +	}
 +
-+	weston_view_set_position(view,
-+		(struct weston_coord_global){ .c = { .x = x, .y = y } });
++	weston_view_set_position(view, pos);
 +}
 +
 +static void
-+rail_request_window_snap(struct weston_surface *surface, int x, int y,
++rail_request_window_snap(struct weston_surface *surface, struct weston_coord_global pos,
 +			 int width, int height)
 +{
 +	struct weston_view *view = get_default_view(surface);
@@ -13647,11 +13703,10 @@ copy to weston/rdprail-shell/shell.c
 +						width, height);
 +	}
 +
-+	weston_view_set_position(view,
-+		(struct weston_coord_global){ .c = { .x = x, .y = y } });
++	weston_view_set_position(view, pos);
 +
-+	shsurf->snapped.x = x;
-+	shsurf->snapped.y = y;
++	shsurf->snapped.x = pos.c.x;
++	shsurf->snapped.y = pos.c.y;
 +	shsurf->snapped.width = width;
 +	shsurf->snapped.height = height;
 +}
@@ -14006,16 +14061,17 @@ copy to weston/rdprail-shell/shell.h
  
  	struct wl_list children_list;
  	struct wl_list children_link;
-@@ -100,6 +130,8 @@
+@@ -100,6 +130,9 @@
  	struct weston_coord_global saved_pos;
  	bool saved_position_valid;
  	bool saved_rotation_valid;
 +	uint32_t saved_showstate;
 +	bool saved_showstate_valid;
++	uint32_t showstate_before_minimize;
  	int unresponsive, grabbed;
  	uint32_t resize_edges;
  	uint32_t orientation;
-@@ -133,6 +165,29 @@
+@@ -133,6 +166,29 @@
  
  	bool destroying;
  	struct wl_list link;	/** desktop_shell::shsurf_list */
@@ -14045,7 +14101,7 @@ copy to weston/rdprail-shell/shell.h
  };
  
  struct shell_grab {
-@@ -183,6 +238,7 @@
+@@ -183,6 +239,7 @@
  
  struct shell_seat {
  	struct weston_seat *seat;
@@ -14053,7 +14109,7 @@ copy to weston/rdprail-shell/shell.h
  	struct wl_listener seat_destroy_listener;
  	struct weston_surface *focused_surface;
  
-@@ -233,11 +289,14 @@
+@@ -233,11 +290,14 @@
  	struct wl_listener    destroy_listener;
  	struct wl_list        link;
  
@@ -14068,7 +14124,7 @@ copy to weston/rdprail-shell/shell.h
  	struct weston_surface *background_surface;
  	struct weston_view *background_view;
  	struct wl_listener background_surface_listener;
-@@ -246,6 +305,29 @@
+@@ -246,6 +306,29 @@
  struct weston_desktop;
  struct desktop_shell {
  	struct weston_compositor *compositor;
@@ -14098,7 +14154,7 @@ copy to weston/rdprail-shell/shell.h
  	struct weston_desktop *desktop;
  	const struct weston_xwayland_surface_api *xwayland_surface_api;
  
-@@ -370,3 +452,27 @@
+@@ -370,3 +453,27 @@
  		     void *data);
  
  #endif /* WESTON_DESKTOP_SHELL_H */

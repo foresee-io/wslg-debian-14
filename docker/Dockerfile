@@ -30,10 +30,10 @@ RUN sh /usr/local/bin/bootstrap-apt
 FROM apt-base AS build-env
 
 # --- 2. eatmydata first (all later apt operations are wrapped) ---------------
-RUN apt-get install -y --no-install-recommends eatmydata
+RUN apt-get install -y -q --no-install-recommends eatmydata
 
 # --- 3. Toolchain -------------------------------------------------------------
-RUN eatmydata apt-get install -y --no-install-recommends \
+RUN eatmydata apt-get install -y -q --no-install-recommends \
         build-essential gcc g++ \
         meson ninja-build cmake pkg-config \
         git patch diffutils file tar unzip xz-utils wget curl openssl \
@@ -44,7 +44,7 @@ RUN eatmydata apt-get install -y --no-install-recommends \
         libffi-dev libssl-dev
 
 # --- 4. Wayland / input / X11 / font stack -----------------------------------
-RUN eatmydata apt-get install -y --no-install-recommends \
+RUN eatmydata apt-get install -y -q --no-install-recommends \
         libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev \
         libdrm-dev libpixman-1-dev libxshmfence-dev \
         libinput-dev libevdev-dev libudev-dev \
@@ -60,7 +60,7 @@ RUN eatmydata apt-get install -y --no-install-recommends \
         xkb-data x11-xkb-utils xcursor-themes
 
 # --- 5. PulseAudio / FreeRDP / misc deps --------------------------------------
-RUN eatmydata apt-get install -y --no-install-recommends \
+RUN eatmydata apt-get install -y -q --no-install-recommends \
         libsndfile1-dev libasound2-dev libglib2.0-dev libdbus-1-dev libtdb-dev \
         libltdl-dev libsystemd-dev libsoxr-dev libspeexdsp-dev liborc-0.4-dev \
         libgudev-1.0-dev libpulse-dev libicu-dev libjson-c-dev libcjson-dev \
@@ -69,7 +69,7 @@ RUN eatmydata apt-get install -y --no-install-recommends \
         libcups2-dev libssl-dev liblzma-dev libbz2-dev
 
 # --- 6. Runtime-side helper tools used by the audit ---------------------------
-RUN eatmydata apt-get install -y --no-install-recommends \
+RUN eatmydata apt-get install -y -q --no-install-recommends \
         binutils strace ltrace socat net-tools procps \
         dbus dbus-bin pulseaudio-utils jq
 
@@ -98,10 +98,10 @@ CMD ["/bin/bash"]
 # =============================================================================
 FROM apt-base AS runtime
 
-RUN apt-get install -y --no-install-recommends eatmydata
+RUN apt-get install -y -q --no-install-recommends eatmydata
 
 # WSLg runtime dependency set (Azure Linux list mapped to forky).
-RUN eatmydata apt-get install -y --no-install-recommends \
+RUN eatmydata apt-get install -y -q --no-install-recommends \
         dbus dbus-bin dbus-x11 libdbus-1-3 libdbus-glib-1-2 \
         libcairo2 libpango-1.0-0 libpangocairo-1.0-0 librsvg2-2 libsndfile1 \
         libwayland-client0 libwayland-server0 libwayland-cursor0 libwayland-egl1 \
@@ -164,5 +164,20 @@ RUN if [ -f /etc/pulse/default_wslg.pa ]; then \
 # Strip build-only material to keep the image lean, mirroring upstream.
 RUN rm -rf /usr/include /usr/share/man /usr/share/info /usr/share/gtk-doc \
  && rm -rf /var/cache/apt/* /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
+# Validate the staged binaries and modules in the final runtime filesystem.
+RUN set -eu; \
+    for binary in /usr/bin/WSLGd /usr/bin/weston /usr/bin/Xwayland /usr/bin/pulseaudio \
+        /usr/lib/*-linux-gnu/libweston-*/rdp-backend.so \
+        /usr/lib/*-linux-gnu/libweston-*/xwayland.so \
+        /usr/lib/*-linux-gnu/weston/rdprail-shell.so \
+        /usr/lib/*-linux-gnu/weston/wslgd-notify.so \
+        /usr/lib/*-linux-gnu/pulseaudio/modules/module-rdp-*.so; do \
+        dependencies=$(LC_ALL=C ldd "$binary"); \
+        if printf '%s\n' "$dependencies" | grep -F 'not found'; then \
+            printf 'Missing runtime dependencies for %s\n' "$binary" >&2; \
+            exit 1; \
+        fi; \
+    done
 
 CMD ["/usr/bin/WSLGd"]

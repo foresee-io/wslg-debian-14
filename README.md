@@ -9,7 +9,8 @@ The default target is x64. Run the following command on a Linux or WSL host
 with Docker, network access, and enough disk space for the build and exports.
 
 ```bash
-# NOT necessary to set these variables.
+# NOT necessary to set these variables IF you are not in Mainland China.
+GOPROXY=https://goproxy.cn \
 DEBIAN_MIRROR=http://mirrors.cernet.edu.cn/debian \
 DEBIAN_SECURITY_MIRROR=http://mirrors.cernet.edu.cn/debian-security \
 ./scripts/build-all.sh
@@ -23,9 +24,8 @@ No sibling `upstream/` checkout, prebuilt rootfs, host Go installation, or
 
 ## Contents
 
-- `patches/`: the ported changes. Weston has several ordered patches; FreeRDP has
-  two; PulseAudio and WSLGd have one each. The generated `work/` trees must
-  never be the only home of a change.
+- `patches/` contains the port and repository additions as ordered patches.
+  The generated `work/` trees must never be the only home of a change.
 - `third_party/wslg/`: the two small WSLg-owned components needed to build
   independently, plus Microsoft's MIT license and the source revision.
 - `config/`, `resources/`, `docker/`, `scripts/`: runtime settings, icon,
@@ -36,7 +36,8 @@ No sibling `upstream/` checkout, prebuilt rootfs, host Go installation, or
 
 To verify Windows integration, boot the VHD on a Windows/WSL host and open an
 X11 or Wayland application. Check that its window appears, updates, and
-receives input. See the [inetop-audit].
+receives input. See the [interop-audit] and [new-feature-audit].
 
 [build-options]: docs/build-options.md#build-settings
 [interop-audit]: docs/02-interop-audit.md
+[new-feature-audit]: docs/02-interop-audit-new.md

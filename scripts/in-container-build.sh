@@ -78,10 +78,12 @@ do_freerdp() {
     step_log "FreeRDP 3.33.1 (server + gfxredir/VAIL)"
     cd "$WORK/freerdp"
     rm -rf build-wslg
+    # Use the pinned FreeRDP release even when the enclosing WSLg repo has a tag.
     eatmydata cmake -G Ninja -B build-wslg \
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_INSTALL_LIBDIR="$LIBDIR" \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DUSE_VERSION_FROM_GIT_TAG=OFF \
         -DBUILD_TESTING=OFF \
         -DWITH_ICU=ON \
         -DWITH_SERVER=ON \
@@ -103,6 +105,10 @@ do_freerdp() {
         -DWITH_MANPAGES=OFF \
         -DWITH_SWSCALE=OFF \
         -DWITH_FFMPEG=OFF
+    if [[ ! -s build-wslg/libfreerdp/freerdp3.pc ]]; then
+        echo "FreeRDP configuration did not produce the expected freerdp3.pc" >&2
+        return 1
+    fi
     eatmydata ninja -C build-wslg -j"$JOBS"
     DESTDIR="$DESTDIR" eatmydata cmake --install build-wslg
 

@@ -1,0 +1,30 @@
+Subject: [PATCH] Preserve the Xwayland window role on minimize
+
+The shell manages minimized visibility. Keep the desktop window role
+so X11 title bar moves and edge resizes work after restoration.
+
+diff --git a/weston/libweston/desktop/xwayland.c b/weston/libweston/desktop/xwayland.c
+index cfae5a7..eaad12f 100644
+--- a/weston/libweston/desktop/xwayland.c
++++ b/weston/libweston/desktop/xwayland.c
+@@ -41,7 +41,6 @@ enum weston_desktop_xwayland_surface_state {
+ 	NONE,
+ 	TOPLEVEL,
+ 	MAXIMIZED,
+-	MINIMIZED,
+ 	FULLSCREEN,
+ 	TRANSIENT,
+ 	XWAYLAND,
+@@ -477,8 +476,10 @@ set_maximized(struct weston_desktop_xwayland_surface *surface)
+ static void
+ set_minimized(struct weston_desktop_xwayland_surface *surface)
+ {
+-	weston_desktop_xwayland_surface_change_state(surface, MINIMIZED, NULL,
+-						     NULL);
++	/* The shell owns visibility. Preserve the window role for operations
++	 * such as move and resize after the shell restores its view. */
++	if (!surface->added)
++		return;
+ 
+ 	weston_desktop_api_minimized_requested(surface->desktop,
+ 					       surface->surface);

@@ -23,5 +23,5 @@ if [ "$needs_https_bootstrap" = true ]; then
     apt-get -o APT::Update::Error-Mode=any update
 else
     apt-get -o APT::Update::Error-Mode=any update
-    apt-get install -y --no-install-recommends ca-certificates
+    apt-get install -y -q --no-install-recommends ca-certificates
 fi
