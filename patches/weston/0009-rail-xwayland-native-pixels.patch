@@ -9,25 +9,33 @@ at one display pixel per buffer pixel. Convert window placement and
 pointer events across the pixel and logical coordinate spaces while
 keeping X11 sizes, decorations and cursors in pixels.
 
+Publish physical bounds before RDP mode changes and complete native
+xdg-output updates for Xwayland clients already running. Otherwise the
+X11 root can retain the smaller logical desktop and clamp input.
+
+Use the X11 client bounds for windows with client-side decorations. This
+keeps the frame shadow out of the maximized RAIL window and input bounds.
+
 See docs/api-version.md for the Weston plugin API changes.
 
 diff --git a/weston/frontend/rdpdisp.c b/weston/frontend/rdpdisp.c
-index 0d9a6c2..8295b55 100644
+index 0d9a6c2..811a59b 100644
 --- a/weston/frontend/rdpdisp.c
 +++ b/weston/frontend/rdpdisp.c
-@@ -119,6 +119,12 @@ disp_monitor_validate_and_compute_layout(struct weston_compositor *ec, int force
- 			offset += output->height;
- 		}
- 		weston_output_move(output, (struct weston_coord_global){.c = {x, y}});
+@@ -90,6 +90,13 @@ disp_monitor_validate_and_compute_layout(struct weston_compositor *ec, int force
+ 		api->head_set_unscaled(m->head, unscaled);
+ 		mode.width = mode.width ? mode.width : 640;
+ 		mode.height = mode.height ? mode.height : 480;
++		/* Publish native bounds before the mode switch sends output geometry. */
 +		if (m->mode.is_rail) {
 +			weston_output_set_native_geometry(output, (struct weston_geometry){
 +				.x = m->mode.x - left, .y = m->mode.y - top,
 +				.width = m->mode.width, .height = m->mode.height,
 +			});
 +		}
- 		weston_log("move head/output %s to (%d,%d), scale %.2f\n",
- 			   output->name, x, y, client_scale);
- 	}
+ 		if (m->mode.is_rail && output->enabled && !output->mirror_of) {
+ 			uint32_t fractional_scale = 0;
+ 
 diff --git a/weston/frontend/xwayland.c b/weston/frontend/xwayland.c
 index 94ff797..b586625 100644
 --- a/weston/frontend/xwayland.c
@@ -361,19 +369,13 @@ index fb110ee..214225d 100644
  	rdp_debug(b, "=============== EndWindowMove ===============\n");
  	rdp_debug(b, "WindowsPosition: Post-move (%d,%d) at client.\n", posX, posY);
 diff --git a/weston/libweston/compositor.c b/weston/libweston/compositor.c
-index 98214f9..3330640 100644
+index eeb7925..04142ab 100644
 --- a/weston/libweston/compositor.c
 +++ b/weston/libweston/compositor.c
-@@ -626,12 +626,30 @@ weston_paint_node_destroy(struct weston_paint_node *pnode)
+@@ -626,18 +626,41 @@ weston_paint_node_destroy(struct weston_paint_node *pnode)
  	free(pnode);
  }
  
--/** Send wl_output events for mode and scale changes
-- *
-- * \param head Send on all resources bound to this head.
-- * \param mode_changed If true, send the current mode.
-- * \param scale_changed If true, send the current scale.
-- */
 +static bool
 +output_resource_uses_native_pixels(struct weston_output *output, struct wl_resource *resource)
 +{
@@ -397,22 +399,29 @@ index 98214f9..3330640 100644
 +	zxdg_output_v1_send_logical_size(resource, geometry.width, geometry.height);
 +}
 +
-+/** Send mode and scale changes to all resources bound to this head. */
- static void
- weston_mode_switch_send_events(struct weston_head *head,
- 			       bool mode_changed, bool scale_changed)
-@@ -651,7 +669,9 @@ weston_mode_switch_send_events(struct weston_head *head,
+ static int32_t
+ weston_output_get_client_scale(struct weston_output *output,
+ 			       struct wl_resource *resource)
+ {
+-	struct weston_client *client;
++	struct weston_client *client = weston_compositor_get_client(output->compositor,
++								     wl_resource_get_client(resource));
  
- 		version = wl_resource_get_version(resource);
- 		if (version >= WL_OUTPUT_SCALE_SINCE_VERSION && scale_changed)
--			wl_output_send_scale(resource, output->current_scale);
-+			wl_output_send_scale(resource,
-+				output_resource_uses_native_pixels(output, resource) ?
-+				1 : output->current_scale);
+-	if (output->fractional_scale) {
+-		client = weston_compositor_get_client(output->compositor,
+-						     wl_resource_get_client(resource));
+-		if (client->scale_policy == WESTON_CLIENT_SCALE_INTEGER)
+-			return DIV_ROUND_UP(output->fractional_scale, WESTON_SCALE_DENOMINATOR);
+-	}
++	if (client->native_pixels)
++		return 1;
++
++	if (output->fractional_scale && client->scale_policy == WESTON_CLIENT_SCALE_INTEGER)
++		return DIV_ROUND_UP(output->fractional_scale, WESTON_SCALE_DENOMINATOR);
  
- 		if (version >= WL_OUTPUT_NAME_SINCE_VERSION)
- 			wl_output_send_name(resource, head->name);
-@@ -663,12 +683,7 @@ weston_mode_switch_send_events(struct weston_head *head,
+ 	return output->current_scale;
+ }
+@@ -718,12 +741,7 @@ weston_mode_switch_send_events(struct weston_head *head,
  			wl_output_send_done(resource);
  	}
  	wl_resource_for_each(resource, &head->xdg_output_resource_list) {
@@ -426,7 +435,7 @@ index 98214f9..3330640 100644
  		zxdg_output_v1_send_done(resource);
  	}
  }
-@@ -690,6 +705,82 @@ weston_output_get_preferred_scale(const struct weston_output *output)
+@@ -745,6 +763,88 @@ weston_output_get_preferred_scale(const struct weston_output *output)
  	return MAX(1, output->current_scale) * WESTON_SCALE_DENOMINATOR;
  }
  
@@ -454,6 +463,12 @@ index 98214f9..3330640 100644
 +
 +	output->native_geometry = geometry;
 +	wl_list_for_each(head, &output->head_list, output_link) {
++		/* Xwayland applies xdg-output v2 updates after both done events. */
++		wl_resource_for_each(resource, &head->resource_list) {
++			if (wl_resource_get_version(resource) >= WL_OUTPUT_DONE_SINCE_VERSION &&
++			    output_resource_uses_native_pixels(output, resource))
++				wl_output_send_done(resource);
++		}
 +		wl_resource_for_each(resource, &head->xdg_output_resource_list) {
 +			if (!output_resource_uses_native_pixels(output, resource))
 +				continue;
@@ -509,7 +524,7 @@ index 98214f9..3330640 100644
  static void
  weston_surface_update_fractional_scale(struct weston_surface *surface)
  {
-@@ -700,14 +791,16 @@ weston_surface_update_fractional_scale(struct weston_surface *surface)
+@@ -755,14 +855,16 @@ weston_surface_update_fractional_scale(struct weston_surface *surface)
  	if (!surface->fractional_scale_resource || compositor->shutting_down)
  		return;
  
@@ -534,7 +549,7 @@ index 98214f9..3330640 100644
  			}
  		}
  	}
-@@ -857,14 +950,12 @@ weston_output_mode_set_native_fractional(struct weston_output *output,
+@@ -913,14 +1015,12 @@ weston_output_mode_set_native_fractional(struct weston_output *output,
  	weston_mode_switch_finish(output, mode_changed, scale_changed);
  
  	if (mode_changed || scale_changed) {
@@ -553,7 +568,7 @@ index 98214f9..3330640 100644
  		weston_compositor_reflow_outputs(output->compositor, output, output->width - old_width);
  
  		wl_signal_emit(&output->compositor->output_resized_signal, output);
-@@ -1197,6 +1288,7 @@ weston_surface_create(struct weston_compositor *compositor,
+@@ -1253,6 +1353,7 @@ weston_surface_create(struct weston_compositor *compositor,
  	wl_signal_init(&surface->unmap_signal);
  
  	surface->compositor = compositor;
@@ -561,7 +576,7 @@ index 98214f9..3330640 100644
  	surface->ref_count = 1;
  	compositor->global_weston_surface_disambiguator++;
  	surface->s_id =
-@@ -1896,15 +1988,39 @@ weston_view_set_output_mask(struct weston_view *ev, uint32_t new_mask)
+@@ -1952,15 +2053,39 @@ weston_view_set_output_mask(struct weston_view *ev, uint32_t new_mask)
  	ev->output_mask = new_mask;
  }
  
@@ -604,7 +619,7 @@ index 98214f9..3330640 100644
   * weston_surface_assign_output().
   */
  static void
-@@ -1958,6 +2074,10 @@ weston_view_assign_output(struct weston_view *ev)
+@@ -2014,6 +2139,10 @@ weston_view_assign_output(struct weston_view *ev)
  	}
  	pixman_region32_fini(&region);
  
@@ -615,7 +630,7 @@ index 98214f9..3330640 100644
  	weston_view_set_output_mask(ev, mask);
  	weston_view_set_output(ev, new_output);
  
-@@ -2124,6 +2244,13 @@ weston_view_update_transform_enable(struct weston_view *view)
+@@ -2180,6 +2309,13 @@ weston_view_update_transform_enable(struct weston_view *view)
  	view->transform.position.matrix.M.col[3].y = view->geometry.pos_offset.y;
  
  	weston_matrix_init(matrix);
@@ -629,7 +644,7 @@ index 98214f9..3330640 100644
  	wl_list_for_each(tform, &view->geometry.transformation_list, link)
  		weston_matrix_multiply(matrix, &tform->matrix);
  
-@@ -2186,11 +2313,17 @@ weston_view_update_transform_internal(struct weston_view *view)
+@@ -2242,11 +2378,17 @@ weston_view_update_transform_internal(struct weston_view *view)
  	struct weston_view *parent = view->geometry.parent;
  	struct weston_view *child;
  	struct weston_layer *layer;
@@ -647,7 +662,7 @@ index 98214f9..3330640 100644
  	view->transform.dirty = 0;
  
  	pixman_region32_fini(&view->transform.boundingbox);
-@@ -2202,7 +2335,9 @@ weston_view_update_transform_internal(struct weston_view *view)
+@@ -2258,7 +2400,9 @@ weston_view_update_transform_internal(struct weston_view *view)
  	    &view->transform.position.link &&
  	    view->geometry.transformation_list.prev ==
  	    &view->transform.position.link &&
@@ -658,17 +673,7 @@ index 98214f9..3330640 100644
  		weston_view_update_transform_disable(view);
  	} else {
  		if (weston_view_update_transform_enable(view) < 0)
-@@ -6507,7 +6642,8 @@ bind_output(struct wl_client *client,
- 				output->transform);
- 	if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
- 		wl_output_send_scale(resource,
--				     output->current_scale);
-+				     output_resource_uses_native_pixels(output, resource) ?
-+				     1 : output->current_scale);
- 
- 	wl_list_for_each (mode, &output->mode_list, link) {
- 		wl_output_send_mode(resource,
-@@ -7742,6 +7878,7 @@ weston_output_set_position(struct weston_output *output,
+@@ -7798,6 +7942,7 @@ weston_output_set_position(struct weston_output *output,
  			   struct weston_coord_global pos)
  {
  	struct weston_head *head;
@@ -676,7 +681,7 @@ index 98214f9..3330640 100644
  	struct wl_resource *resource;
  	int ver;
  
-@@ -7763,6 +7900,10 @@ weston_output_set_position(struct weston_output *output,
+@@ -7819,6 +7964,10 @@ weston_output_set_position(struct weston_output *output,
  
  	weston_output_update_matrix(output);
  
@@ -687,7 +692,7 @@ index 98214f9..3330640 100644
  	/* Move views on this output. */
  	wl_signal_emit(&output->compositor->output_moved_signal, output);
  
-@@ -7785,9 +7926,7 @@ weston_output_set_position(struct weston_output *output,
+@@ -7841,9 +7990,7 @@ weston_output_set_position(struct weston_output *output,
  		}
  
  		wl_resource_for_each(resource, &head->xdg_output_resource_list) {
@@ -698,7 +703,7 @@ index 98214f9..3330640 100644
  			zxdg_output_v1_send_done(resource);
  		}
  	}
-@@ -8378,12 +8517,7 @@ weston_output_set_transform(struct weston_output *output,
+@@ -8434,12 +8581,7 @@ weston_output_set_transform(struct weston_output *output,
  				wl_output_send_done(resource);
  		}
  		wl_resource_for_each(resource, &head->xdg_output_resource_list) {
@@ -712,7 +717,7 @@ index 98214f9..3330640 100644
  			zxdg_output_v1_send_done(resource);
  		}
  	}
-@@ -9500,12 +9634,7 @@ xdg_output_manager_get_xdg_output(struct wl_client *client,
+@@ -9556,12 +9698,7 @@ xdg_output_manager_get_xdg_output(struct wl_client *client,
  
  	output = head->output;
  
@@ -726,7 +731,7 @@ index 98214f9..3330640 100644
  	if (version >= ZXDG_OUTPUT_V1_NAME_SINCE_VERSION)
  		zxdg_output_v1_send_name(resource, head->name);
  
-@@ -10513,6 +10642,13 @@ weston_compositor_get_client(struct weston_compositor *compositor,
+@@ -10570,6 +10707,13 @@ weston_compositor_get_client(struct weston_compositor *compositor,
  	return container_of(l, struct weston_client, wl_client_destroy_listener);
  }
  
@@ -741,13 +746,13 @@ index 98214f9..3330640 100644
   *
   * Every client is assigned an ID number from a counter that never resets. The
 diff --git a/weston/libweston/libweston-internal.h b/weston/libweston/libweston-internal.h
-index 84a601d..1bbe6ee 100644
+index df9a7d1..2ab39d9 100644
 --- a/weston/libweston/libweston-internal.h
 +++ b/weston/libweston/libweston-internal.h
-@@ -261,6 +261,7 @@ struct weston_client {
- 	struct wl_listener wl_client_destroy_listener;
+@@ -268,6 +268,7 @@ struct weston_client {
  	uint64_t internal_id;
  	char *internal_name;
+ 	enum weston_client_scale_policy scale_policy;
 +	bool native_pixels;
  
  	uint64_t internal_id_counter;
@@ -1022,7 +1027,7 @@ index f1c045c..1ffa26c 100644
  		int saved_width, saved_height;
  		int last_grab_x, last_grab_y;
 diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
-index d738481..4632524 100644
+index d738481..7af9b40 100644
 --- a/weston/xwayland/window-manager.c
 +++ b/weston/xwayland/window-manager.c
 @@ -40,6 +40,7 @@
@@ -1130,7 +1135,39 @@ index d738481..4632524 100644
  			  width, height,
  			  0,
  			  XCB_WINDOW_CLASS_INPUT_OUTPUT,
-@@ -3441,7 +3488,8 @@ send_configure(struct weston_surface *surface, int32_t width, int32_t height)
+@@ -1477,7 +1524,7 @@ weston_wm_window_draw_decoration(struct weston_wm_window *window)
+ static void
+ weston_wm_window_set_pending_state(struct weston_wm_window *window)
+ {
+-	int x, y, width, height;
++	int x, y;
+ 	int32_t input_x, input_y, input_w, input_h;
+ 	const struct weston_desktop_xwayland_interface *xwayland_interface =
+ 		window->wm->server->compositor->xwayland_interface;
+@@ -1485,7 +1532,6 @@ weston_wm_window_set_pending_state(struct weston_wm_window *window)
+ 	if (!window->surface)
+ 		return;
+ 
+-	weston_wm_window_get_frame_size(window, &width, &height);
+ 	weston_wm_window_get_child_position(window, &x, &y);
+ 
+ 	pixman_region32_fini(&window->surface->pending.opaque);
+@@ -1505,10 +1551,12 @@ weston_wm_window_set_pending_state(struct weston_wm_window *window)
+ 		frame_input_rect(window->frame, &input_x, &input_y,
+ 				 &input_w, &input_h);
+ 	} else {
++		/* The XWM frame can add a shadow around the client. Input and
++		 * window geometry both describe the child rectangle. */
+ 		input_x = x;
+ 		input_y = y;
+-		input_w = width;
+-		input_h = height;
++		input_w = window->width;
++		input_h = window->height;
+ 	}
+ 
+ 	wm_printf(window->wm, "XWM: win %d geometry: %d,%d %dx%d\n",
+@@ -3441,7 +3489,8 @@ send_configure(struct weston_surface *surface, int32_t width, int32_t height)
  	wm = window->wm;
  	t = wm->theme;
  
@@ -1140,7 +1177,7 @@ index d738481..4632524 100644
  		hborder = 2 * t->width;
  		vborder = t->titlebar_height + t->width;
  	} else {
-@@ -3525,10 +3573,11 @@ send_position(struct weston_surface *surface, int32_t x, int32_t y)
+@@ -3525,10 +3574,11 @@ send_position(struct weston_surface *surface, int32_t x, int32_t y)
  	uint16_t mask;
  	struct weston_coord_global pos;
  
@@ -1153,7 +1190,7 @@ index d738481..4632524 100644
  	wm = window->wm;
  	/* We use pos_dirty to tell whether a configure message is in flight.
  	 * This is needed in case we send two configure events in a very
-@@ -3586,10 +3635,18 @@ legacy_fullscreen(struct weston_wm *wm,
+@@ -3586,10 +3636,18 @@ legacy_fullscreen(struct weston_wm *wm,
  	/* Heuristics for detecting legacy fullscreen windows... */
  
  	wl_list_for_each(output, &compositor->output_list, link) {
@@ -1176,7 +1213,7 @@ index d738481..4632524 100644
  		    window->override_redirect) {
  			*output_ret = output;
  			return 1;
-@@ -3597,20 +3654,20 @@ legacy_fullscreen(struct weston_wm *wm,
+@@ -3597,20 +3655,20 @@ legacy_fullscreen(struct weston_wm *wm,
  
  		matching_size = 0;
  		if ((window->size_hints.flags & (USSize |PSize)) &&
@@ -1205,7 +1242,7 @@ index d738481..4632524 100644
  			*output_ret = output;
  			return 1;
  		}
-@@ -3716,7 +3773,7 @@ xserver_map_shell_surface(struct weston_wm_window *window,
+@@ -3716,7 +3774,7 @@ xserver_map_shell_surface(struct weston_wm_window *window,
  						   window->legacy_fullscreen_output.output);
  	} else if (window->override_redirect) {
  		xwayland_interface->set_xwayland(window->shsurf,
@@ -1214,7 +1251,7 @@ index d738481..4632524 100644
  	} else if (window->transient_for &&
  		   !window->transient_for->override_redirect &&
  		   window->transient_for->surface) {
-@@ -3740,10 +3797,11 @@ xserver_map_shell_surface(struct weston_wm_window *window,
+@@ -3740,10 +3798,11 @@ xserver_map_shell_surface(struct weston_wm_window *window,
  		xwayland_interface->set_maximized(window->shsurf);
  	} else {
  		if (weston_wm_window_type_inactive(window)) {
