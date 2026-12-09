@@ -1,6 +1,18 @@
---- base/weston/libweston/backend-rdp/rdprail.c
-+++ new/weston/libweston/backend-rdp/rdprail.c
-@@ -3110,16 +3110,47 @@
+Subject: [PATCH] Rebuild RAIL windows when a subsurface owner changes
+
+RAIL window ownership is established when a wl_surface is created, but a
+reused surface can later be attached to a different popup or subsurface
+owner. The remote window must then be retired and created again, otherwise
+the content of the new owner is drawn into a window that still belongs to
+the old one.
+
+Walk the recorded owners, destroy the remote window when the owner no
+longer matches or the surface is unmapped, create root windows before
+owned ones so every owner has a remote window to attach to, and request
+the window icon when a window is created.
+
+diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+@@ -3114,16 +3114,47 @@
  
  }
  
@@ -53,7 +65,7 @@
  	}
  }
  
-@@ -3161,7 +3192,7 @@
+@@ -3165,7 +3196,7 @@
  	else if (!pointer->sprite)
  		rdp_rail_set_system_pointer(peer_ctx, SYSPTR_NULL);
  

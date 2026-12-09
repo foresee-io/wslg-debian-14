@@ -31,13 +31,13 @@ and composition by `msrdc` require a Windows/WSL host.
   hotspot on each edge and corner. A stationary click should preserve the
   window size. Dragging a visible border should resize along the indicated
   axes. Moving into the outer shadow should restore the default pointer.
-  [X11 resize handling](../patches/weston/0004-rail-cursor-and-x11-resize.patch) and [shadow cursor handling](../patches/weston/0005-rail-reset-cursor-over-shadow.patch)
+  [Cursor handling](../patches/weston/0002-rail-cursor-handling.patch)
 - **Wayland popups.** Open a menu, dismiss it, move the parent and reopen the
   menu. Check visibility, stacking and position. For clients that reuse a
   content subsurface under a new popup, verify that the second menu displays
   its pixels and accepts a selection. The backend retires the remote content
   window before deleting its owner and creates a new window on reattachment.
-  [Popup unmapping](../patches/weston/0006-rail-popup-unmap.patch) and [subsurface ownership](../patches/weston/0007-rail-subsurface-owner-lifetime.patch)
+  [Popup unmapping](../patches/weston/0003-rail-popup-unmap.patch) and [subsurface ownership](../patches/weston/0004-rail-subsurface-owner.patch)
 
 ## 3. Channel negotiation
 

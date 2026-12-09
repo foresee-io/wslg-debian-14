@@ -1,0 +1,1028 @@
+Subject: [PATCH] Carry the fractional scale through the RAIL and RDP backends
+
+The fractional scale is decided by the Windows monitor layout, but the RDP
+backend applies output modes before that layout is complete, and RAIL window
+geometry is expressed in remote desktop pixels. Record the desktop scale in
+the RDP output API and let the RAIL frontend apply modes once the whole
+monitor topology, including the effective fractional scale, is known.
+
+Keep RAIL window and work-area bounds in client pixels while the logical
+size follows the scale, so maximized windows and input regions stay aligned
+with the remote desktop when the scale changes at runtime.
+
+These are changes to the RAIL, RDP head and monitor-layout code carried by
+patch 0001.
+
+diff --git a/weston/frontend/rdpdisp.c b/weston/frontend/rdpdisp.c
+--- a/weston/frontend/rdpdisp.c
++++ b/weston/frontend/rdpdisp.c
+@@ -1,6 +1,7 @@
+ /* Place RDP outputs in the client monitor layout. The backend owns the
+  * scale policy shared by output placement, window geometry and input. */
+ #include "config.h"
++#include <math.h>
+ #include <stdlib.h>
+ #include <libweston/libweston.h>
+ #include <libweston/backend-rdp.h>
+@@ -77,30 +78,56 @@
+ 		struct monitor *m = &heads[i];
+ 		struct weston_output *output = m->head->output;
+ 		bool unscaled = scaled && !horizontal && !vertical;
+-		int scale = unscaled ? 1 : MAX(1, (int)m->scale);
+-		int x = (m->mode.x - left) / scale;
+-		int y = (m->mode.y - top) / scale;
++		float client_scale = unscaled ? 1.0f : m->scale;
++		int scale = MAX(1, (int)client_scale);
++		int x = (m->mode.x - left) / client_scale;
++		int y = (m->mode.y - top) / client_scale;
++		struct weston_mode mode = {
++			.width = force_width ? force_width : m->mode.width,
++			.height = force_height ? force_height : m->mode.height,
++		};
+ 
+ 		api->head_set_unscaled(m->head, unscaled);
++		mode.width = mode.width ? mode.width : 640;
++		mode.height = mode.height ? mode.height : 480;
++		/* Publish native bounds before the mode switch sends output geometry. */
++		if (m->mode.is_rail) {
++			weston_output_set_native_geometry(output, (struct weston_geometry){
++				.x = m->mode.x - left, .y = m->mode.y - top,
++				.width = m->mode.width, .height = m->mode.height,
++			});
++		}
++		if (m->mode.is_rail && output->enabled && !output->mirror_of) {
++			uint32_t fractional_scale = 0;
++
++			if (client_scale != scale)
++				fractional_scale = lroundf(client_scale * WESTON_SCALE_DENOMINATOR);
++			if (output->current_mode->width != mode.width ||
++			    output->current_mode->height != mode.height ||
++			    output->current_scale != scale ||
++			    output->fractional_scale != fractional_scale)
++				weston_output_mode_set_native_fractional(output, &mode, scale,
++									fractional_scale);
++		} else {
++			if (output->fractional_scale) {
++				weston_output_mode_set_native(output, &mode, scale);
++			} else {
++				if (!output->enabled || (force_width && force_height))
++					api->output_set_mode(output, &mode);
++				weston_output_set_scale(output, scale);
++			}
++		}
++
+ 		if (horizontal) {
+ 			x = offset;
+-			offset += m->mode.width / scale;
++			offset += output->width;
+ 		} else if (vertical) {
+ 			y = offset;
+-			offset += m->mode.height / scale;
++			offset += output->height;
+ 		}
+-		if (!output->enabled || (force_width && force_height)) {
+-			struct weston_mode mode = {
+-				.width = force_width ? force_width : m->mode.width,
+-				.height = force_height ? force_height : m->mode.height,
+-			};
+-			mode.width = mode.width ? mode.width : 640;
+-			mode.height = mode.height ? mode.height : 480;
+-			api->output_set_mode(output, &mode);
+-		}
+-		weston_output_set_scale(output, scale);
+ 		weston_output_move(output, (struct weston_coord_global){.c = {x, y}});
+-		weston_log("move head/output %s to (%d,%d), scale %d\n", output->name, x, y, scale);
++		weston_log("move head/output %s to (%d,%d), scale %.2f\n",
++			   output->name, x, y, client_scale);
+ 	}
+ 	free(heads);
+ }
+diff --git a/weston/include/libweston/backend-rdp.h b/weston/include/libweston/backend-rdp.h
+--- a/weston/include/libweston/backend-rdp.h
++++ b/weston/include/libweston/backend-rdp.h
+@@ -252,7 +252,7 @@
+ 	float bufferScaleFactorHeight;
+ 	pixman_region32_t damage;
+ 	struct weston_output *output;
+-	int32_t output_scale;
++	uint32_t output_scale;
+ 	struct weston_surface *parent_surface;
+ 	uint32_t parent_window_id;
+ 	bool isCursor;
+diff --git a/weston/libweston/backend-rdp/rdp.c b/weston/libweston/backend-rdp/rdp.c
+--- a/weston/libweston/backend-rdp/rdp.c
++++ b/weston/libweston/backend-rdp/rdp.c
+@@ -489,6 +489,7 @@
+ 		     struct weston_rdp_monitor *monitor)
+ {
+ 	struct rdp_head *h = to_rdp_head(base);
++	struct rdp_backend *b = container_of(base->backend, struct rdp_backend, base);
+ 
+ 	monitor->x = h->config.x;
+ 	monitor->y = h->config.y;
+@@ -496,7 +497,7 @@
+ 	monitor->height = h->config.height;
+ 	monitor->desktop_scale = h->config.attributes.desktopScaleFactor;
+ 	monitor->is_primary = h->config.is_primary;
+-	monitor->is_rail = false;
++	monitor->is_rail = b->rail_monitor_layout;
+ }
+ 
+ static bool
+@@ -1474,6 +1475,8 @@
+ {
+ 	struct weston_coord_global pos;
+ 	struct timespec time;
++	struct weston_output *output = NULL;
++	struct weston_pointer_motion_event event;
+ 	int sx, sy;
+ 
+ 	if (!peerContext->item.seat)
+@@ -1486,28 +1489,28 @@
+ 	sx = x + peerContext->desktop_left;
+ 	sy = y + peerContext->desktop_top;
+ 
+-	/* translate client's x/y to the coordinate in weston space. */
+-	/* TODO: to_weston_coordinate() is translate based on where pointer is,
+-	         not based-on where/which window underneath. Thus, this doesn't
+-	         work when window lays across more than 2 monitors and each monitor has
+-	         different scaling. In such case, hit test to that window area on
+-	         non primary-resident monitor (surface->output) dosn't work. */
+-	if (to_weston_coordinate(peerContext, &sx, &sy, NULL, NULL)) {
+-		struct weston_pointer_motion_event event;
+-
++	/* Keep the pixel center for the inverse Xwayland view transform.
++	 * A window across differently scaled monitors can use a different
++	 * transform from the monitor under the pointer. */
++	struct weston_coord pixel = weston_coord(x + 0.5, y + 0.5);
++	if (peerContext->rdpBackend->rail_monitor_layout)
++		output = weston_compositor_output_at_native_point(
++			peerContext->rdpBackend->compositor, pixel);
++	if (output) {
++		pos = weston_output_native_to_global(output, pixel);
++	} else {
++		if (!to_weston_coordinate(peerContext, &sx, &sy, NULL, NULL))
++			return FALSE;
+ 		pos.c = weston_coord(sx, sy);
+-		weston_compositor_get_time(&time);
+-
+-		weston_pointer_motion_event_init(&event, &time,
+-						 peerContext->item.seat,
+-						 WESTON_POINTER_MOTION_ABS,
+-						 &pos, NULL, NULL);
+-		notify_motion(&event);
+-		if (freerdp_settings_get_bool(peerContext->_p.settings, FreeRDP_HiDefRemoteApp))
+-			weston_compositor_schedule_repaint(peerContext->rdpBackend->compositor);
+-		return TRUE;
+-	}
+-	return FALSE;
++	}
++
++	weston_compositor_get_time(&time);
++	weston_pointer_motion_event_init(&event, &time, peerContext->item.seat,
++					 WESTON_POINTER_MOTION_ABS, &pos, NULL, NULL);
++	notify_motion(&event);
++	if (freerdp_settings_get_bool(peerContext->_p.settings, FreeRDP_HiDefRemoteApp))
++		weston_compositor_schedule_repaint(peerContext->rdpBackend->compositor);
++	return TRUE;
+ }
+ 
+ static void
+@@ -2021,7 +2024,8 @@
+ 				monitors[i].attributes.physicalWidth = 0;
+ 				monitors[i].attributes.physicalHeight = 0;
+ 				monitors[i].attributes.orientation = ORIENTATION_LANDSCAPE;
+-				monitors[i].attributes.desktopScaleFactor = 100;
++				monitors[i].attributes.desktopScaleFactor =
++					freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor);
+ 				monitors[i].attributes.deviceScaleFactor = 100;
+ 			}
+ 		}
+diff --git a/weston/libweston/backend-rdp/rdp.h b/weston/libweston/backend-rdp/rdp.h
+--- a/weston/libweston/backend-rdp/rdp.h
++++ b/weston/libweston/backend-rdp/rdp.h
+@@ -151,6 +151,7 @@
+ 	struct wl_list output_list; /* rdp_output::link */
+ 	uint32_t debugLevel;
+ 	const struct weston_rdprail_shell_api *rdprail_shell_api;
++	bool rail_monitor_layout;
+ 	void *rdprail_shell_context;
+ 	char *rdprail_shell_name;
+ 	size_t rdprail_shell_name_size;
+diff --git a/weston/libweston/backend-rdp/rdpdisp.c b/weston/libweston/backend-rdp/rdpdisp.c
+--- a/weston/libweston/backend-rdp/rdpdisp.c
++++ b/weston/libweston/backend-rdp/rdpdisp.c
+@@ -95,30 +95,37 @@
+ update_head(struct rdp_backend *rdp, struct rdp_head *head, rdpMonitor *config)
+ {
+ 	struct weston_mode mode = {};
+-	int scale;
+ 	bool changed = false;
+ 
+ 	head->matched = true;
+-	scale = disp_get_output_scale_from_monitor(rdp, config);
+-	scale = scale ? scale : 1;
+-
+-	if (!match_position(rdp, &head->config, config))
++
++	if (!match_position(rdp, &head->config, config)) {
++		head->workareaClient.x += config->x - head->config.x;
++		head->workareaClient.y += config->y - head->config.y;
+ 		changed = true;
++	}
++	if (head->config.width != config->width || head->config.height != config->height)
++		head->workareaClient = (pixman_rectangle32_t){};
+ 
+ 	if (!match_dimensions(rdp, &head->config, config)) {
+-		mode.flags = WL_OUTPUT_MODE_PREFERRED;
+-		mode.width = config->width;
+-		mode.height = config->height;
+-		mode.refresh = rdp->rdp_monitor_refresh_rate;
+-		weston_output_mode_set_native(head->base.output,
+-					      &mode, scale);
++		/* The RAIL frontend applies modes after checking the complete
++		 * monitor topology, including its effective fractional scale. */
++		if (!rdp->rail_monitor_layout) {
++			mode.flags = WL_OUTPUT_MODE_PREFERRED;
++			mode.width = config->width;
++			mode.height = config->height;
++			mode.refresh = rdp->rdp_monitor_refresh_rate;
++			weston_output_mode_set_native(head->base.output,
++				&mode, disp_get_output_scale_from_monitor(rdp, config));
++		}
+ 		changed = true;
+ 	}
+ 
++	changed |= head->config.is_primary != config->is_primary;
++	head->config = *config;
+ 	if (changed) {
+ 		weston_head_set_device_changed(&head->base);
+ 	}
+-	head->config = *config;
+ }
+ 
+ static void
+@@ -145,6 +152,42 @@
+ 				break;
+ 			}
+ 		}
++	}
++}
++
++static void
++disp_update_workareas(RdpPeerContext *peer_ctx)
++{
++	struct rdp_backend *b = peer_ctx->rdpBackend;
++	const struct weston_rdprail_shell_api *api = b->rdprail_shell_api;
++	struct weston_head *base;
++
++	if (!api->set_desktop_workarea)
++		return;
++
++	wl_list_for_each(base, &b->compositor->head_list, compositor_link) {
++		struct rdp_head *head = to_rdp_head(base);
++		struct weston_output *output = base->output;
++		pixman_rectangle32_t area;
++
++		if (!head || !output)
++			continue;
++
++		area = head->workareaClient;
++		if (!area.width || !area.height ||
++		    to_weston_coordinate(peer_ctx, &area.x, &area.y,
++					 &area.width, &area.height) != output) {
++			area = (pixman_rectangle32_t){
++				.x = output->pos.c.x, .y = output->pos.c.y,
++				.width = output->width, .height = output->height,
++			};
++		}
++		if (head->workarea.x == area.x && head->workarea.y == area.y &&
++		    head->workarea.width == area.width && head->workarea.height == area.height)
++			continue;
++
++		head->workarea = area;
++		api->set_desktop_workarea(output, b->rdprail_shell_context, &area);
+ 	}
+ }
+ 
+@@ -157,6 +200,7 @@
+ 	struct rdp_head *current;
+ 	struct weston_head *iter, *tmp;
+ 	pixman_region32_t desktop;
++	bool was_rail_layout = b->rail_monitor_layout;
+ 	int done = 0;
+ 
+ 	assert_compositor_thread(b);
+@@ -179,6 +223,8 @@
+ 		break;
+ 	}
+ 
++	b->rail_monitor_layout = b->rdprail_shell_api &&
++		freerdp_settings_get_bool(settings, FreeRDP_HiDefRemoteApp);
+ 	pixman_region32_init(&desktop);
+ 
+ 	/* Prune heads that were never enabled, and flag heads as unmatched  */
+@@ -192,6 +238,8 @@
+ 			continue;
+ 		}
+ 		current->matched = false;
++		if (b->rail_monitor_layout != was_rail_layout)
++			weston_head_set_device_changed(iter);
+ 	}
+ 
+ 	/* We want the primary head to remain primary - it
+@@ -239,6 +287,12 @@
+ 	peerCtx->desktop_width = desktop.extents.x2 - desktop.extents.x1;
+ 	peerCtx->desktop_height = desktop.extents.y2 - desktop.extents.y1;
+ 	pixman_region32_fini(&desktop);
++	if (b->rail_monitor_layout) {
++		/* Finish placing and sizing the outputs before converting any
++		 * cached Windows work areas or handling subsequent RAIL orders. */
++		weston_compositor_flush_heads_changed(b->compositor);
++		disp_update_workareas(peerCtx);
++	}
+ 	return true;
+ }
+ 
+@@ -252,8 +306,6 @@
+ 	/* dump client monitor topology */
+ 	rdp_debug(b, "%s:---INPUT---\n", __func__);
+ 	for (i = 0; i < count; i++) {
+-		int scale = config[i].attributes.desktopScaleFactor / 100;
+-
+ 		rdp_debug(b, "	rdpMonitor[%d]: x:%d, y:%d, width:%d, height:%d, is_primary:%d\n",
+ 			i, config[i].x, config[i].y,
+ 			   config[i].width, config[i].height,
+@@ -266,8 +318,6 @@
+ 			i, config[i].attributes.desktopScaleFactor,
+ 			   config[i].attributes.deviceScaleFactor);
+ 
+-		rdp_debug(b, "	rdpMonitor[%d]: scale:%d\n",
+-			i, scale);
+ 	}
+ 
+ 	for (i = 0; i < count; i++) {
+@@ -424,21 +474,27 @@
+ float
+ disp_get_client_scale_from_monitor(struct rdp_backend *b, const rdpMonitor *config)
+ {
+-	if (config->attributes.desktopScaleFactor == 0.0)
++	uint32_t percent = config->attributes.desktopScaleFactor;
++
++	if (!b->enable_hi_dpi_support || percent < 100 || percent > 500)
+ 		return 1.0f;
+ 
+-	if (b->enable_hi_dpi_support) {
+-		if (b->debug_desktop_scaling_factor)
+-			return (float)b->debug_desktop_scaling_factor / 100.f;
+-		else if (b->enable_fractional_hi_dpi_support)
+-			return (float)config->attributes.desktopScaleFactor / 100.0f;
+-		else if (b->enable_fractional_hi_dpi_roundup)
+-			return (float)(int)((config->attributes.desktopScaleFactor + 50) / 100);
+-		else
+-			return (float)(int)(config->attributes.desktopScaleFactor / 100);
+-	} else {
+-		return 1.0f;
+-	}
++	if (b->debug_desktop_scaling_factor)
++		percent = b->debug_desktop_scaling_factor;
++
++	if (b->rail_monitor_layout &&
++	    (b->enable_fractional_hi_dpi_support || b->debug_desktop_scaling_factor)) {
++		/* Use the same scale for coordinates and the Wayland preference,
++		 * including Windows custom percentages between protocol steps. */
++		uint32_t scale = (percent * WESTON_SCALE_DENOMINATOR + 50) / 100;
++
++		return (float)scale / WESTON_SCALE_DENOMINATOR;
++	}
++
++	if (b->enable_fractional_hi_dpi_roundup && !b->debug_desktop_scaling_factor)
++		return (percent + 50) / 100;
++
++	return percent / 100;
+ }
+ 
+ int
+diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+--- a/weston/libweston/backend-rdp/rdprail.c
++++ b/weston/libweston/backend-rdp/rdprail.c
+@@ -79,6 +79,51 @@
+ static void rdp_rail_schedule_update_window(struct wl_listener *listener, void *data);
+ static void rdp_rail_dump_window_label(struct weston_surface *surface, char *label, uint32_t label_size);
+ 
++/* Xwayland's surface coordinates are pixels. Only the window's origin
++ * crosses from the compositor layout into the RDP layout. */
++static void
++rdp_rail_native_window_position(RdpPeerContext *peer, struct weston_view *view,
++				int x, int y, int32_t *client_x, int32_t *client_y)
++{
++	struct weston_surface *surface = view->surface;
++	struct weston_coord_global pos =
++		weston_coord_surface_to_global(view, weston_coord_surface(x, y, surface));
++	struct weston_coord native = weston_output_global_to_native(surface->output, pos);
++
++	*client_x = lround(native.x) + peer->desktop_left;
++	*client_y = lround(native.y) + peer->desktop_top;
++}
++
++static struct weston_coord_global
++rdp_rail_window_position_from_client(RdpPeerContext *peer,
++				    struct weston_surface *surface,
++				    pixman_rectangle32_t *rect,
++				    struct weston_geometry geometry)
++{
++	struct weston_coord_global pos;
++
++	if (surface->native_pixels) {
++		struct weston_coord native =
++			weston_coord(rect->x - peer->desktop_left, rect->y - peer->desktop_top);
++		struct weston_output *output =
++			weston_compositor_output_at_native_point(surface->compositor, native);
++
++		if (!output)
++			output = surface->output;
++		native.x -= geometry.x;
++		native.y -= geometry.y;
++		pos = output ? weston_output_native_to_global(output, native) :
++			(struct weston_coord_global){ .c = native };
++	} else {
++		to_weston_coordinate(peer, &rect->x, &rect->y, &rect->width, &rect->height);
++		pos.c = weston_coord(rect->x - geometry.x, rect->y - geometry.y);
++	}
++
++	rect->width += surface->width - geometry.width;
++	rect->height += surface->height - geometry.height;
++	return pos;
++}
++
+ struct lang_GUID {
+ 	uint32_t Data1;
+ 	uint16_t Data2;
+@@ -377,22 +422,10 @@
+ 			snap_rect.y = snap->top;
+ 			snap_rect.width = snap->right - snap->left;
+ 			snap_rect.height = snap->bottom - snap->top;
+-			to_weston_coordinate(peer_ctx,
+-					     &snap_rect.x,
+-					     &snap_rect.y,
+-					     &snap_rect.width,
+-					     &snap_rect.height);
+-			/* offset window shadow area as there is no shadow when snapped */
+-			/* window_geometry here is last commited geometry */
+ 			api->get_window_geometry(surface,
+ 						 &geometry);
+-			snap_rect.x -= geometry.x;
+-			snap_rect.y -= geometry.y;
+-			snap_rect.width += (surface->width - geometry.width);
+-			snap_rect.height += (surface->height - geometry.height);
+-			struct weston_coord_global pos = {
+-				.c = { snap_rect.x, snap_rect.y },
+-			};
++			struct weston_coord_global pos =
++				rdp_rail_window_position_from_client(peer_ctx, surface, &snap_rect, geometry);
+ 			api->request_window_snap(surface,
+ 						 pos,
+ 						 snap_rect.width,
+@@ -459,24 +492,14 @@
+ 				windowMoveRect.height -= rail_state->window_margin_top +
+ 							 rail_state->window_margin_bottom;
+ 			}
+-			to_weston_coordinate(peer_ctx,
+-					     &windowMoveRect.x,
+-					     &windowMoveRect.y,
+-					     &windowMoveRect.width,
+-					     &windowMoveRect.height);
+-			if (should_strip_window_shadow(peer_ctx, rail_state)) {
+-				/* offset window shadow area */
+-				/* window_geometry here is last commited geometry */
++			geometry = (struct weston_geometry){
++				.width = surface->width, .height = surface->height,
++			};
++			if (should_strip_window_shadow(peer_ctx, rail_state))
+ 				api->get_window_geometry(surface,
+ 							 &geometry);
+-				windowMoveRect.x -= geometry.x;
+-				windowMoveRect.y -= geometry.y;
+-				windowMoveRect.width += (surface->width - geometry.width);
+-				windowMoveRect.height += (surface->height - geometry.height);
+-			}
+-			struct weston_coord_global pos = {
+-				.c = { windowMoveRect.x, windowMoveRect.y },
+-			};
++			struct weston_coord_global pos =
++				rdp_rail_window_position_from_client(peer_ctx, surface, &windowMoveRect, geometry);
+ 			api->request_window_move(surface,
+ 						 pos,
+ 						 windowMoveRect.width,
+@@ -1354,7 +1377,8 @@
+ static int
+ rdp_copy_tile(struct weston_surface *surface, const struct weston_geometry *geometry,
+ 		  int canvas_width, int canvas_height, pixman_box32_t tile,
+-		  uint32_t *dst, size_t available, int stride, bool flip_y)
++		  uint32_t *dst, size_t available, int stride, bool flip_y,
++		  bool downsample)
+ {
+ 	int width = tile.x2 - tile.x1, height = tile.y2 - tile.y1;
+ 	struct weston_matrix map;
+@@ -1378,6 +1402,18 @@
+ 
+ 	pixman_box32_t src = weston_matrix_transform_rect(&map,
+ 						  (pixman_box32_t){0, 0, width, height});
++	if (downsample) {
++		/* Include neighboring pixels for the filter, within the crop. */
++		pixman_box32_t crop = weston_surface_to_buffer_rect(surface,
++			(pixman_box32_t){ geometry->x, geometry->y,
++					 geometry->x + geometry->width,
++					 geometry->y + geometry->height });
++
++		src.x1 = MAX(crop.x1, (int64_t)src.x1 - 1);
++		src.y1 = MAX(crop.y1, (int64_t)src.y1 - 1);
++		src.x2 = MIN(crop.x2, (int64_t)src.x2 + 1);
++		src.y2 = MIN(crop.y2, (int64_t)src.y2 + 1);
++	}
+ 	weston_surface_get_content_size(surface, &bw, &bh);
+ 	src.x1 = MAX(0, src.x1);
+ 	src.y1 = MAX(0, src.y1);
+@@ -1401,6 +1437,11 @@
+ 	if (!pixman_transform_from_pixman_f_transform(&transform, &affine) ||
+ 		!pixman_image_set_transform(source, &transform))
+ 		goto done;
++	if (downsample) {
++		if (!pixman_image_set_filter(source, PIXMAN_FILTER_BILINEAR, NULL, 0))
++			goto done;
++		pixman_image_set_repeat(source, PIXMAN_REPEAT_PAD);
++	}
+ 	target = pixman_image_create_bits(PIXMAN_a8r8g8b8, width, height, dst, stride);
+ 	if (target) {
+ 		pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, target,
+@@ -1452,7 +1493,7 @@
+ 
+ 	/* RDP bitmap dimensions and hotspot are in client pixels. The source
+ 	 * rectangle is in buffer pixels, which may have a different scale. */
+-	if (surface->output)
++	if (surface->output && !surface->native_pixels)
+ 		to_client_coordinate(peer_ctx, surface->output,
+ 				     &newClientPos.x, &newClientPos.y, /* these are zero since position at client side doesn't matter */
+ 				     &newClientPos.width,
+@@ -1487,7 +1528,8 @@
+ 		struct weston_geometry geometry = {0, 0, surface->width, surface->height};
+ 		pixman_box32_t tile = {0, 0, newClientPos.width, newClientPos.height};
+ 		if (rdp_copy_tile(surface, &geometry, tile.x2, tile.y2, tile,
+-				  (uint32_t *)pointerBits, pointerBitsSize, tile.x2 * 4, true) < 0) {
++				  (uint32_t *)pointerBits, pointerBitsSize, tile.x2 * 4,
++				  true, false) < 0) {
+ 			rdp_debug_error(b, "weston_surface_copy_content failed for cursor shape\n");
+ 			free(pointerBits);
+ 			return -1;
+@@ -1723,7 +1765,10 @@
+ 	}
+ 
+ 	/* apply global to output transform, and translate to client coordinate */
+-	if (surface->output) {
++	if (surface->output && view && surface->native_pixels) {
++		rdp_rail_native_window_position(peer_ctx, view, geometry.x, geometry.y,
++						&clientPos.x, &clientPos.y);
++	} else if (surface->output) {
+ 		to_client_coordinate(peer_ctx, surface->output,
+ 				     &clientPos.x, &clientPos.y,
+ 				     &clientPos.width, &clientPos.height);
+@@ -2176,6 +2221,32 @@
+ 	BOOL needEndFrame;
+ 	BOOL isUpdatePending;
+ };
++
++static void
++rdp_rail_maximized_window_bounds(struct weston_output *output,
++				 struct weston_rdp_rail_window_pos *pos)
++{
++	struct weston_head *base = weston_output_get_first_head(output);
++	struct rdp_head *head = base ? to_rdp_head(base) : NULL;
++	pixman_rectangle32_t area;
++
++	if (!head || !head->config.width || !head->config.height)
++		return;
++
++	area = head->workareaClient;
++	if (!area.width || !area.height)
++		area = (pixman_rectangle32_t){
++			.x = head->config.x,
++			.y = head->config.y,
++			.width = head->config.width,
++			.height = head->config.height,
++		};
++
++	pos->x = area.x;
++	pos->y = area.y;
++	pos->width = area.width;
++	pos->height = area.height;
++}
+ 
+ static int
+ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2317,7 +2388,10 @@
+ 	}
+ 
+ 	/* apply global to output transform, and translate to client coordinate */
+-	if (surface->output) {
++	if (view && surface->native_pixels) {
++		rdp_rail_native_window_position(peer_ctx, view, geometry.x, geometry.y,
++						&newClientPos.x, &newClientPos.y);
++	} else {
+ 		to_client_coordinate(peer_ctx, surface->output,
+ 				     &newClientPos.x, &newClientPos.y,
+ 				     &newClientPos.width,
+@@ -2333,11 +2407,18 @@
+ 		}
+ 	}
+ 
+-	/* when window move to new output with different scale, refresh all state to client. */
+-	if (rail_state->output_scale != surface->output->current_scale) {
++	/* A maximized Wayland client can still have a buffer sized for the
++	 * previous logical work area during a live DPI change. */
++	if (!surface->native_pixels &&
++	    rail_state->showState_requested == RDP_WINDOW_SHOW_MAXIMIZED)
++		rdp_rail_maximized_window_bounds(surface->output, &newClientPos);
++
++	/* Refresh the remote window when its output scale changes. */
++	uint32_t output_scale = weston_output_get_preferred_scale(surface->output);
++	if (rail_state->output_scale != output_scale) {
+ 		rail_state->forceUpdateWindowState = true;
+ 		rail_state->forceRecreateSurface = true;
+-		rail_state->output_scale = surface->output->current_scale;
++		rail_state->output_scale = output_scale;
+ 	}
+ 
+ 	/* Adjust the Windows size and position on the screen */
+@@ -2631,6 +2712,9 @@
+ 		int copy_buffer_width, copy_buffer_height;
+ 		int client_buffer_width, client_buffer_height;
+ 		int content_buffer_width, content_buffer_height;
++		struct weston_client *client = surface->resource ?
++			weston_compositor_get_client(surface->compositor,
++						     wl_resource_get_client(surface->resource)) : NULL;
+ 		int bufferBpp = 4; /* Bytes Per Pixel. */
+ 		bool hasAlpha = view ? !weston_view_is_opaque(view, &view->transform.boundingbox) : false;
+ 		pixman_box32_t damage_box = *pixman_region32_extents(&rail_state->damage);
+@@ -2656,11 +2740,18 @@
+ 		bool rotated = surface->buffer_viewport.buffer.transform & 1;
+ 		copy_buffer_width = rotated ? raw.y2 - raw.y1 : raw.x2 - raw.x1;
+ 		copy_buffer_height = rotated ? raw.x2 - raw.x1 : raw.y2 - raw.y1;
+-		if (!peer_ctx->scaled_window_mapping
++		bool downsample = surface->output->fractional_scale &&
++				  client && client->scale_policy == WESTON_CLIENT_SCALE_INTEGER &&
++				  copy_buffer_width >= client_buffer_width &&
++				  copy_buffer_height >= client_buffer_height &&
++				  (copy_buffer_width > client_buffer_width ||
++				   copy_buffer_height > client_buffer_height);
++		/* Send the filtered result at the actual window size on both transports. */
++		if (downsample || (!peer_ctx->scaled_window_mapping
+ #ifdef HAVE_FREERDP_GFXREDIR_H
+ 			&& !b->use_gfxredir
+ #endif
+-		) {
++			)) {
+ 			copy_buffer_width = client_buffer_width;
+ 			copy_buffer_height = client_buffer_height;
+ 		}
+@@ -2737,6 +2828,13 @@
+ 			damage_box.x2 = CLIP(damage_box.x2, bounds.x1, bounds.x2) - bounds.x1;
+ 			damage_box.y2 = CLIP(damage_box.y2, bounds.y1, bounds.y2) - bounds.y1;
+ 			if (damage_box.x1 < damage_box.x2 && damage_box.y1 < damage_box.y2) {
++				if (downsample) {
++					/* Refresh the neighboring destination pixels touched by the filter. */
++					damage_box.x1 = MAX(0, damage_box.x1 - 1);
++					damage_box.y1 = MAX(0, damage_box.y1 - 1);
++					damage_box.x2 += damage_box.x2 < geometry.width;
++					damage_box.y2 += damage_box.y2 < geometry.height;
++				}
+ 				damage_box.x1 = (int64_t)damage_box.x1 * copy_buffer_width / geometry.width;
+ 				damage_box.x2 = DIV_ROUND_UP((int64_t)damage_box.x2 * copy_buffer_width, geometry.width);
+ 				damage_box.y1 = (int64_t)damage_box.y1 * copy_buffer_height / geometry.height;
+@@ -2753,7 +2851,8 @@
+ 				GfxRedirServerContext *redir_ctx = peer_ctx->gfxredir_server_context;
+ 				if (rdp_copy_tile(surface, &geometry, copy_buffer_width, copy_buffer_height, damage_box,
+ 						  (uint32_t *)((BYTE *)rail_state->surfaceBuffer + offset),
+-						  copy_buffer_size - offset, copy_buffer_stride, false) < 0)
++						  copy_buffer_size - offset, copy_buffer_stride,
++						  false, downsample) < 0)
+ 					return -1;
+ 
+ 				GFXREDIR_PRESENT_BUFFER_PDU present_buffer = {};
+@@ -2822,7 +2921,8 @@
+ 				alpha = xmalloc(alphaSize);
+ 
+ 				if (rdp_copy_tile(surface, &geometry, copy_buffer_width, copy_buffer_height, damage_box,
+-						  (uint32_t *)data, damageSize, damageStride, false) < 0) {
++						  (uint32_t *)data, damageSize, damageStride,
++						  false, downsample) < 0) {
+ 					rdp_debug_error(b,
+ 							"weston_surface_copy_content failed for windowId:0x%x, damageSize:%d, damage:(%d,%d) %dx%d, content:%dx%d\n",
+ 							window_id, damageSize,
+@@ -3881,6 +3981,8 @@
+ 		to_client_coordinate(peer_ctx, output,
+ 				     &maxPosSize->x, &maxPosSize->y,
+ 				     &maxPosSize->width, &maxPosSize->height);
++	}
++	if (output && !surface->native_pixels) {
+ 		to_client_coordinate(peer_ctx, output,
+ 				     &dummyX, &dummyY,
+ 				     &minTrackSize->width, &minTrackSize->height);
+@@ -3972,8 +4074,11 @@
+ 
+ 	/* apply global to output transform, and translate to client coordinate */
+ 	if (surface->output) {
+-		to_client_coordinate(peer_ctx, surface->output,
+-				     &posX, &posY, NULL, NULL);
++		if (view && surface->native_pixels)
++			rdp_rail_native_window_position(peer_ctx, view, geometry.x, geometry.y,
++							&posX, &posY);
++		else
++			to_client_coordinate(peer_ctx, surface->output, &posX, &posY, NULL, NULL);
+ 		to_client_coordinate(peer_ctx, surface->output,
+ 				     &pointerGrabX, &pointerGrabY, NULL, NULL);
+ 	}
+@@ -4054,9 +4159,13 @@
+ 	}
+ 
+ 	/* apply global to output transform, and translate to client coordinate */
+-	if (surface->output)
+-		to_client_coordinate(peer_ctx, surface->output,
+-				     &posX, &posY, NULL, NULL);
++	if (surface->output) {
++		if (view && surface->native_pixels)
++			rdp_rail_native_window_position(peer_ctx, view, geometry.x, geometry.y,
++							&posX, &posY);
++		else
++			to_client_coordinate(peer_ctx, surface->output, &posX, &posY, NULL, NULL);
++	}
+ 
+ 	rdp_debug(b, "=============== EndWindowMove ===============\n");
+ 	rdp_debug(b, "WindowsPosition: Post-move (%d,%d) at client.\n", posX, posY);
+diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
+--- a/weston/rdprail-shell/shell.c
++++ b/weston/rdprail-shell/shell.c
+@@ -206,9 +206,28 @@
+ 		weston_desktop_surface_get_fullscreen(dsurface);
+ }
+ 
+-/*
+- * helper to take into account panels and send the appropriate dimensions
+- */
++static void
++shell_apply_native_size(struct shell_surface *shsurf, struct weston_output *output,
++			 int *width, int *height)
++{
++	if (shsurf->view->surface->native_pixels && output) {
++		struct weston_geometry native = weston_output_get_native_geometry(output);
++		double scale = (double)weston_output_get_preferred_scale(output) /
++			       WESTON_SCALE_DENOMINATOR;
++
++		*width = MIN(native.width, lround(*width * scale));
++		*height = MIN(native.height, lround(*height * scale));
++	}
++}
++
++static double
++shell_view_local_scale(struct weston_view *view)
++{
++	return view->native_output_scale ?
++		(double)WESTON_SCALE_DENOMINATOR / view->native_output_scale : 1.0;
++}
++
++/* Take panels into account when configuring a maximized window. */
+ static void
+ set_shsurf_size_maximized_or_fullscreen(struct shell_surface *shsurf,
+ 					bool max_requested,
+@@ -225,6 +244,9 @@
+ 		/* take the panels into considerations */
+ 		get_maximized_size(shsurf, &width, &height);
+ 	}
++
++	if (shsurf->output)
++		shell_apply_native_size(shsurf, shsurf->output->output, &width, &height);
+ 
+ 	/* (0, 0) means we're back from one of the maximized/fullcreen states */
+ 	weston_desktop_surface_set_size(shsurf->desktop_surface, width, height);
+@@ -1198,14 +1220,16 @@
+ 		geometry =
+ 			weston_desktop_surface_get_geometry(shsurf->desktop_surface);
+ 
+-		bottom = c.c.y + geometry.height + geometry.y;
++		double scale = shell_view_local_scale(shsurf->view);
++		double top_offset = geometry.y * scale;
++		double bottom_offset = (geometry.y + geometry.height) * scale;
++		bottom = c.c.y + bottom_offset;
+ 		if (bottom - safety < area.y)
+-			c.c.y = area.y + safety - geometry.height
+-			      - geometry.y;
++			c.c.y = area.y + safety - bottom_offset;
+ 
+ 		if (move->client_initiated &&
+-		    c.c.y + geometry.y < area.y)
+-			c.c.y = area.y - geometry.y;
++		    c.c.y + top_offset < area.y)
++			c.c.y = area.y - top_offset;
+ 	}
+ 
+ 	return c;
+@@ -1357,10 +1381,15 @@
+ 
+ 	min_size = weston_desktop_surface_get_min_size(shsurf->desktop_surface);
+ 	max_size = weston_desktop_surface_get_max_size(shsurf->desktop_surface);
++	struct weston_geometry screen = {
++		.width = output->width, .height = output->height,
++	};
++	if (surface->native_pixels)
++		screen = weston_output_get_native_geometry(output);
+ 	if (max_size.width == 0)
+-		max_size.width = output->width;
++		max_size.width = screen.width;
+ 	if (max_size.height == 0)
+-		max_size.height = output->height;
++		max_size.height = screen.height;
+ 
+ 	shell->rdprail_api->send_window_minmax_info(surface, &maxPosSize,
+ 						    &min_size, &max_size);
+@@ -1393,10 +1422,11 @@
+ 			  shsurf->snapped.saved_width;
+ 	geometry_offset /= 2;
+ 
+-	dx = fabs(move->delta.c.x / surface->width);
++	double scale = shell_view_local_scale(shsurf->view);
++	dx = fabs(move->delta.c.x / (surface->width * scale));
+ 	cx = shsurf->snapped.saved_width * dx;
+ 	cx += geometry_offset;
+-	cx = (double)((int)pointer->pos.c.x) - cx;
++	cx = pointer->pos.c.x - cx * scale;
+ 
+ 	move_dx = cx - pointer->grab_pos.c.x;
+ 
+@@ -1430,10 +1460,11 @@
+ 			  shsurf->maximized.saved_width;
+ 	geometry_offset /= 2;
+ 
+-	dx = fabs(move->delta.c.x / surface->width);
++	double scale = shell_view_local_scale(shsurf->view);
++	dx = fabs(move->delta.c.x / (surface->width * scale));
+ 	cx = shsurf->maximized.saved_width * dx;
+ 	cx += geometry_offset;
+-	cx = (double)((int)pointer->pos.c.x) - cx;
++	cx = pointer->pos.c.x - cx * scale;
+ 
+ 	move_dx = cx - pointer->grab_pos.c.x;
+ 
+@@ -2399,7 +2430,17 @@
+ 
+ 	weston_view_move_to_layer(shsurf->view,
+ 				  &shsurf->shell->fullscreen_layer.view_list);
+-	weston_shell_utils_center_on_output(shsurf->view, output);
++	if (surface->native_pixels) {
++		struct weston_coord_global pos = output->pos;
++		double scale = (double)WESTON_SCALE_DENOMINATOR /
++			       weston_output_get_preferred_scale(output);
++
++		pos.c.x += MAX(0.0, output->width - surface->width * scale) / 2;
++		pos.c.y += MAX(0.0, output->height - surface->height * scale) / 2;
++		weston_view_set_position(shsurf->view, pos);
++	} else {
++		weston_shell_utils_center_on_output(shsurf->view, output);
++	}
+ 
+ 	if (!shsurf->fullscreen.black_view) {
+ 		str_printf(&curtain_params.label, "black background surface for %s",
+@@ -2863,12 +2904,16 @@
+ 	x = parent_geometry.x + (parent_geometry.width - geometry.width) / 2;
+ 	y = parent_geometry.y + (parent_geometry.height - geometry.height) / 2;
+ 
+-	x += (int32_t)shsurf->parent->view->geometry.pos_offset.x;
+-	y += (int32_t)shsurf->parent->view->geometry.pos_offset.y;
+-
+-	pos = (struct weston_coord_global){
+-		.c = { .x = (double)x, .y = (double)y },
+-	};
++	if (shsurf->parent->view->surface->native_pixels) {
++		struct weston_view *parent_view = shsurf->parent->view;
++
++		pos = weston_coord_surface_to_global(parent_view,
++			weston_coord_surface(x, y, parent_view->surface));
++	} else {
++		x += (int32_t)shsurf->parent->view->geometry.pos_offset.x;
++		y += (int32_t)shsurf->parent->view->geometry.pos_offset.y;
++		pos.c = weston_coord(x, y);
++	}
+ 	weston_view_set_position(shsurf->view, pos);
+ }
+ 
+@@ -2900,6 +2945,11 @@
+ 	/* Surface stacking order, see also activate(). */
+ 	shell_surface_update_layer(shsurf);
+ 
++	if (surface->native_pixels) {
++		/* Publish the mapped frame position to Xwayland before it places popups. */
++		weston_view_geometry_dirty(shsurf->view);
++		weston_view_update_transform(shsurf->view);
++	}
+ 
+ 	if (shsurf->state.maximized) {
+ 		struct weston_output *w_output = NULL;
+@@ -3130,6 +3180,8 @@
+ 		if (weston_desktop_surface_get_maximized(dsurface) ||
+ 		    weston_desktop_surface_get_pending_maximized(dsurface)) {
+ 			get_maximized_size(shsurf, &width, &height);
++			if (shsurf->output)
++				shell_apply_native_size(shsurf, shsurf->output->output, &width, &height);
+ 		}
+ 		weston_desktop_surface_set_size(shsurf->desktop_surface, width, height);
+ 
+@@ -3955,8 +4007,8 @@
+ 		orientation & WESTON_TOP_LEVEL_TILED_ORIENTATION_BOTTOM)
+ 		height /= 2;
+ 
+-	x = area.x - geom.x;
+-	y = area.y - geom.y;
++	x = area.x;
++	y = area.y;
+ 
+ 	if (orientation & WESTON_TOP_LEVEL_TILED_ORIENTATION_RIGHT)
+ 		x += width;
+@@ -3964,7 +4016,10 @@
+ 		y += height;
+ 
+ 	pos.c = weston_coord(x, y);
+-	weston_view_set_position(shsurf->view, pos);
++	weston_view_set_position_with_offset(shsurf->view, pos,
++		weston_coord_surface(-geom.x, -geom.y, surface));
++	if (shsurf->output)
++		shell_apply_native_size(shsurf, shsurf->output->output, &width, &height);
+ 	weston_desktop_surface_set_size(shsurf->desktop_surface, width, height);
+ 	weston_desktop_surface_set_orientation(shsurf->desktop_surface, orientation);
+ }
+@@ -4809,8 +4864,10 @@
+ 
+ 	x = area.x;
+ 	y = area.y;
+-	range_x = area.width - view->surface->width;
+-	range_y = area.height - view->surface->height;
++	double scale = view->surface->native_pixels ?
++		(double)WESTON_SCALE_DENOMINATOR / weston_output_get_preferred_scale(target_output) : 1.0;
++	range_x = area.width - view->surface->width * scale;
++	range_y = area.height - view->surface->height * scale;
+ 
+ 	if (range_x > 0)
+ 		x += random() % range_x;
+@@ -6095,6 +6152,23 @@
+ 
+ 	geometry = weston_desktop_surface_get_geometry(desktop_surface);
+ 	pos = weston_view_get_pos_offset_global(shsurf->view);
++	if (surface->native_pixels) {
++		struct weston_coord_global target = { .c = { x, y } };
++		struct weston_output *output = get_output_containing(shell, x, y);
++		double scale = output ? (double)WESTON_SCALE_DENOMINATOR /
++					weston_output_get_preferred_scale(output) : 1.0;
++		int left = x + TITLEBAR_GRAB_MARGIN_X * scale;
++		int right = x + (surface->width - TITLEBAR_GRAB_MARGIN_X) * scale;
++		int top = y + TITLEBAR_GRAB_MARGIN_Y * scale;
++
++		if (rail_view_visible_in_workarea(shell, left, top) ||
++		    rail_view_visible_in_workarea(shell, right, top)) {
++			weston_view_set_position_with_offset(shsurf->view, target,
++				weston_coord_surface(-geometry.x, -geometry.y, surface));
++			weston_compositor_schedule_repaint(shell->compositor);
++		}
++		return;
++	}
+ 	if ((int)pos.c.x == x - geometry.x &&
+ 	    (int)pos.c.y == y - geometry.y)
+ 		return;
+@@ -6282,8 +6356,8 @@
+ 	geometry = weston_desktop_surface_get_geometry(shsurf->desktop_surface);
+ 
+ 	if (!shsurf->snapped.is_snapped) {
+-		shsurf->snapped.saved_x = (int)view->geometry.pos_offset.x;
+-		shsurf->snapped.saved_y = (int)view->geometry.pos_offset.y;
++		shsurf->snapped.saved_x = view->geometry.pos_offset.x;
++		shsurf->snapped.saved_y = view->geometry.pos_offset.y;
+ 		/* saved_width/height are in window geometry coordinates */
+ 		shsurf->snapped.saved_surface_width = surface->width;
+ 		shsurf->snapped.saved_width = geometry.width;
+@@ -6625,5 +6699,6 @@
+ 	}
+ 
+ 	weston_log("RDPRAIL-shell: RAIL shell API registered\n");
++	shell->compositor->xwayland_native_pixels = true;
+ 	return true;
+ }
+diff --git a/weston/rdprail-shell/shell.h b/weston/rdprail-shell/shell.h
+--- a/weston/rdprail-shell/shell.h
++++ b/weston/rdprail-shell/shell.h
+@@ -171,8 +171,8 @@
+ 	struct {
+ 		bool is_snapped;
+ 		bool is_maximized_requested;
+-		int x, y, width, height;
+-		int saved_x, saved_y;
++		double x, y, saved_x, saved_y;
++		int width, height;
+ 		int saved_surface_width;
+ 		int saved_width, saved_height;
+ 		int last_grab_x, last_grab_y;

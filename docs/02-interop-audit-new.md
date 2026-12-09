@@ -17,9 +17,10 @@
   Run `xrdb -query | grep '^Xft\.dpi:'` before and after the scale change.
   Check that a new X11 process reads 144 DPI, the first app keeps its
   cached 120 DPI, and the Xwayland PID stays the same.
-  [DPI propagation patch](../patches/weston/0008-rail-fractional-scaling.patch)
+  [Fractional scale patch](../patches/weston/0005-rail-scaling-fractional.patch) and
+  [RAIL bounds patch](../patches/weston/0006-rail-scaling-rail-bounds.patch)
 - **Xwayland pixel mapping.** At 125% and 150% Windows display scaling,
   compare the same DPI-aware app under Wayland and Xwayland. Check that the
   X11 content stays sharp and is displayed at the size rendered by the app.
   Check pointer alignment and menus near the edges of the X11 window.
-  [Xwayland pixel mapping patch](../patches/weston/0009-rail-xwayland-native-pixels.patch)
+  [Xwayland pixel mapping patch](../patches/weston/0005-rail-scaling-fractional.patch)

@@ -41,6 +41,6 @@ receives input. See [here](docs/02-interop-audit.md) and [here](docs/02-interop-
 ## Debugging
 
 You can debug graphical behavior even though host machine is headless. We've
-prepared an [example](docs/docker-debug-environment.md) to help you quickly get
+prepared an [example](docs/debug-in-docker.md) to help you quickly get
 started. You can even control in-container GUI apps like a human, explore by 
 yourself when needed.

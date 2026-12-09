@@ -1,6 +1,19 @@
---- base/weston/rdprail-shell/shell.c
-+++ new/weston/rdprail-shell/shell.c
-@@ -1571,6 +1571,7 @@
+Subject: [PATCH] Handle RAIL resize cursors and the pointer outside clients
+
+X11 clients report which edges they want to be resized from, but the RAIL
+shell ignored that and treated every resize grab as a Wayland-side resize
+of a client that owns its decorations. Honour the reported edges and keep
+the grab dimensions in client pixels, so a click on an edge without motion
+no longer asks the client for a 0x0 size and the server-side resize does
+not disagree with the size the client keeps.
+
+An Xwayland frame cursor can also outlive pointer focus: once the pointer
+moves onto a non-input shadow there is no client focus left to clear it.
+Treat the pointer as outside a client when it has no client focus and uses
+the default grab, and show the system pointer in that state.
+
+diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
+@@ -1572,6 +1572,7 @@
  	struct shell_grab base;
  	uint32_t edges;
  	int32_t width, height;
@@ -8,7 +21,7 @@
  };
  
  static void
-@@ -1772,6 +1773,20 @@
+@@ -1773,6 +1774,20 @@
  }
  
  static void
@@ -29,7 +42,7 @@
  resize_grab_button(struct weston_pointer_grab *grab,
  		   const struct weston_pointer_button_event *button_event)
  {
-@@ -1779,16 +1794,19 @@
+@@ -1780,16 +1795,19 @@
  	struct weston_pointer *pointer = grab->pointer;
  	enum wl_pointer_button_state state = button_event->button_state;
  
@@ -57,7 +70,7 @@
  		shell_grab_end(&resize->base);
  		free(grab);
  	}
-@@ -1799,13 +1817,7 @@
+@@ -1800,13 +1818,7 @@
  {
  	struct weston_resize_grab *resize = (struct weston_resize_grab *) grab;
  
@@ -72,7 +85,7 @@
  	shell_grab_end(&resize->base);
  	free(grab);
  }
-@@ -1825,6 +1837,7 @@
+@@ -1826,6 +1838,7 @@
  surface_resize(struct shell_surface *shsurf,
  	       struct weston_pointer *pointer, uint32_t edges)
  {
@@ -80,7 +93,7 @@
  	struct weston_resize_grab *resize;
  	const unsigned resize_topbottom =
  		WESTON_DESKTOP_SURFACE_EDGE_TOP | WESTON_DESKTOP_SURFACE_EDGE_BOTTOM;
-@@ -1846,6 +1859,9 @@
+@@ -1847,6 +1860,9 @@
  	if (!resize)
  		return -1;
  
@@ -90,9 +103,8 @@
  	resize->edges = edges;
  
  	geometry = weston_desktop_surface_get_geometry(shsurf->desktop_surface);
---- base/weston/xwayland/window-manager.c
-+++ new/weston/xwayland/window-manager.c
-@@ -2483,19 +2483,6 @@
+diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
+@@ -2488,19 +2488,6 @@
  		WL_POINTER_BUTTON_STATE_RELEASED;
  	button_id = button->detail == 1 ? BTN_LEFT : BTN_RIGHT;
  
@@ -112,7 +124,7 @@
  	/* Make sure we're looking at the right location.  The frame
  	 * could have received a motion event from a pointer from a
  	 * different wl_seat, but under X it looks like our core
-@@ -2503,6 +2490,18 @@
+@@ -2508,6 +2495,18 @@
  	 * location before deciding what to do. */
  	location = frame_pointer_motion(window->frame, NULL,
  					button->event_x, button->event_y);
@@ -131,3 +143,40 @@
  	if (double_click)
  		location = frame_double_click(window->frame, NULL,
  					      button_id, button_state);
+diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+@@ -1323,6 +1323,15 @@
+ 	return 0;
+ }
+ 
++/* A cursor sprite can outlive pointer focus. Xwayland keeps its last
++ * frame cursor attached while the pointer is over a non-input shadow. */
++static bool
++rdp_rail_pointer_outside_client(struct weston_pointer *pointer)
++{
++	return !pointer || (!pointer->focus_client &&
++			    pointer->grab == &pointer->default_grab);
++}
++
+ static void
+ rdp_rail_set_system_pointer(RdpPeerContext *peer_ctx, uint32_t type)
+ {
+@@ -1432,6 +1441,8 @@
+ 	assert(rail_state);
+ 
+ 	pointer = peer_ctx->item.seat ? weston_seat_get_pointer(peer_ctx->item.seat) : NULL;
++	if (rdp_rail_pointer_outside_client(pointer))
++		return 0;
+ 	weston_surface_get_content_size(surface,
+ 					&content_buffer_width,
+ 					&content_buffer_height);
+@@ -3149,7 +3160,9 @@
+ 
+ 	struct weston_pointer *pointer = peer_ctx->item.seat ?
+ 		weston_seat_get_pointer(peer_ctx->item.seat) : NULL;
+-	if (!pointer || !pointer->sprite)
++	if (rdp_rail_pointer_outside_client(pointer))
++		rdp_rail_set_system_pointer(peer_ctx, SYSPTR_DEFAULT);
++	else if (!pointer->sprite)
+ 		rdp_rail_set_system_pointer(peer_ctx, SYSPTR_NULL);
+ 
+ 	rdp_rail_sync_mapped_windows(b);

@@ -1,5 +1,14 @@
---- base/weston/libweston/desktop/xdg-shell.c
-+++ new/weston/libweston/desktop/xdg-shell.c
+Subject: [PATCH] Unmap Wayland popups before the popup role goes away
+
+A client may keep a wl_surface and attach a new popup role to it after
+dismissing the previous one. The mapping belongs to the role that is going
+away, so leaving it mapped leaves the surface mapped with no live role,
+and the next popup created on that surface starts from stale state.
+
+Unmap the popup surface when the popup is closed and when its role is
+destroyed, before telling the client that the popup is done.
+
+diff --git a/weston/libweston/desktop/xdg-shell.c b/weston/libweston/desktop/xdg-shell.c
 @@ -1430,6 +1430,8 @@
  static void
  weston_desktop_xdg_popup_close(struct weston_desktop_xdg_popup *popup)
@@ -9,15 +18,15 @@
  	xdg_popup_send_popup_done(popup->resource);
  }
  
-@@ -1440,6 +1442,11 @@
+@@ -1439,6 +1441,11 @@
+ 	struct weston_desktop_surface *topmost;
  	struct weston_desktop_client *client =
  		weston_desktop_surface_get_client(popup->base.desktop_surface);
- 
++
 +	/* A client may keep the wl_surface and create another popup role
 +	 * on it. The mapping belongs to the role that is going away. */
 +	if (weston_surface_is_mapped(popup->base.surface))
 +		weston_surface_unmap(popup->base.surface);
-+
+ 
  	if (!weston_desktop_surface_get_grab(popup->base.desktop_surface))
  		return;
- 

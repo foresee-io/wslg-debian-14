@@ -6,10 +6,7 @@ area, and send saved dimensions on restore so the client can accept the
 next interactive resize.
 
 diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
-index a269022..f95a788 100644
---- a/weston/libweston/backend-rdp/rdprail.c
-+++ b/weston/libweston/backend-rdp/rdprail.c
-@@ -1783,10 +1783,10 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+@@ -1783,10 +1783,10 @@
  		}
  	}
  
@@ -24,7 +21,7 @@ index a269022..f95a788 100644
  
  	window_order_info.fieldFlags = WINDOW_ORDER_TYPE_WINDOW |
  				       WINDOW_ORDER_STATE_NEW;
-@@ -1814,8 +1814,8 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+@@ -1814,8 +1814,8 @@
  	window_state_order.TaskbarButton = 1;
  
  	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_CLIENT_AREA_OFFSET;
@@ -35,7 +32,7 @@ index a269022..f95a788 100644
  
  	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_CLIENT_AREA_SIZE;
  	window_state_order.clientAreaWidth = clientPos.width;
-@@ -1838,8 +1838,8 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+@@ -1838,8 +1838,8 @@
  	window_state_order.windowRects = &window_rect;
  
  	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_VIS_OFFSET;
@@ -46,7 +43,7 @@ index a269022..f95a788 100644
  
  	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_VISIBILITY;
  	window_state_order.numVisibilityRects = 1;
-@@ -2561,12 +2561,10 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2593,12 +2593,10 @@
  							WINDOW_ORDER_FIELD_VISIBILITY |
  							WINDOW_ORDER_FIELD_CLIENT_AREA_SIZE;
  
@@ -63,7 +60,7 @@ index a269022..f95a788 100644
  
  			window_state_order.windowWidth = newClientPos.width;
  			window_state_order.windowHeight = newClientPos.height;
-@@ -2644,11 +2642,16 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2676,11 +2674,16 @@
  		if (rail_state->forceUpdateWindowState ||
  		    rail_state->clientPos.x != newClientPos.x ||
  		    rail_state->clientPos.y != newClientPos.y) {
@@ -83,10 +80,7 @@ index a269022..f95a788 100644
  			rail_state->pos.x = newPos.x;
  			rail_state->pos.y = newPos.y;
 diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
-index dabb4a3..79f02ba 100644
---- a/weston/rdprail-shell/shell.c
-+++ b/weston/rdprail-shell/shell.c
-@@ -1242,6 +1242,62 @@ struct shell_workarea_change {
+@@ -1242,6 +1242,62 @@
  	pixman_rectangle32_t new_workarea;
  };
  
@@ -149,17 +143,17 @@ index dabb4a3..79f02ba 100644
  static struct weston_output *
  get_output_containing(struct desktop_shell *shell, int x, int y)
  {
-@@ -1293,6 +1349,9 @@ shell_reposition_view_on_workarea_change(struct weston_view *view, void *data)
+@@ -1292,6 +1348,9 @@
+ 	 * sync between the server and the client. */
  	if (rail_state)
  		rail_state->forceUpdateWindowState = true;
- 
++
 +	if (fit_wayland_window_to_workarea(shsurf, workarea_change))
 +		return;
-+
+ 
  	new_workarea_width = (int)workarea_change->new_workarea.width;
  	x = (int)view->geometry.pos_offset.x - (int)view->output->pos.c.x;
- 	if (x + (new_workarea_width / 10) > new_workarea_width) {
-@@ -3321,6 +3380,7 @@ static void
+@@ -3321,6 +3380,7 @@
  set_maximized(struct shell_surface *shsurf, bool maximized)
  {
  	struct weston_desktop_surface *desktop_surface = shsurf->desktop_surface;
@@ -167,7 +161,7 @@ index dabb4a3..79f02ba 100644
  	struct weston_surface *surface =
  		weston_desktop_surface_get_surface(shsurf->desktop_surface);
  	struct weston_surface_rail_state *rail_state =
-@@ -3333,7 +3393,7 @@ set_maximized(struct shell_surface *shsurf, bool maximized)
+@@ -3333,7 +3393,7 @@
  	if (maximized) {
  		struct weston_output *output;
  
@@ -176,7 +170,7 @@ index dabb4a3..79f02ba 100644
  			/* a window created maximized has a normal previous state */
  			shsurf->saved_showstate = weston_surface_is_mapped(surface) ?
  				rail_state->showState : RDP_WINDOW_SHOW;
-@@ -3375,6 +3435,20 @@ set_maximized(struct shell_surface *shsurf, bool maximized)
+@@ -3375,6 +3435,20 @@
  	}
  
  	weston_desktop_surface_set_maximized(desktop_surface, maximized);

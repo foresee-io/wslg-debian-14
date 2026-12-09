@@ -8,10 +8,7 @@ activeWindowId from Weston keyboard focus and activatable windows
 instead of blindly choosing the topmost layer view.
 
 diff --git a/weston/include/libweston/backend-rdp.h b/weston/include/libweston/backend-rdp.h
-index 3d1a3dc..ea417a6 100644
---- a/weston/include/libweston/backend-rdp.h
-+++ b/weston/include/libweston/backend-rdp.h
-@@ -288,6 +288,8 @@ struct weston_surface_rail_state {
+@@ -288,6 +288,8 @@
  	struct wl_listener unmap_listener;
  	struct wl_list owner_link;
  	struct weston_surface *owned_surface;
@@ -21,10 +18,7 @@ index 3d1a3dc..ea417a6 100644
  
  
 diff --git a/weston/include/libweston/libweston.h b/weston/include/libweston/libweston.h
-index 1347b2a..bedb944 100644
---- a/weston/include/libweston/libweston.h
-+++ b/weston/include/libweston/libweston.h
-@@ -2056,6 +2056,7 @@ struct weston_surface {
+@@ -2056,6 +2056,7 @@
  	int32_t width, height;
  	int32_t ref_count;
  	bool native_pixels;
@@ -33,10 +27,7 @@ index 1347b2a..bedb944 100644
  	/* Not for long-term storage.  This exists for book-keeping while
  	 * iterating over surfaces and views
 diff --git a/weston/libweston/backend-rdp/rdp.h b/weston/libweston/backend-rdp/rdp.h
-index 50c1add..619cb8b 100644
---- a/weston/libweston/backend-rdp/rdp.h
-+++ b/weston/libweston/backend-rdp/rdp.h
-@@ -316,6 +316,7 @@ struct rdp_peer_context {
+@@ -316,6 +316,7 @@
  	bool is_window_zorder_dirty;
  	uint32_t *stack_ids;
  	uint32_t stack_count;
@@ -45,9 +36,6 @@ index 50c1add..619cb8b 100644
  
  	bool mouseButtonSwap;
 diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
-index 9d58a56..4f24ee7 100644
---- a/weston/libweston/backend-rdp/rdprail.c
-+++ b/weston/libweston/backend-rdp/rdprail.c
 @@ -51,6 +51,8 @@
  
  #define RAIL_WINDOW_FULLSCREEN_STYLE (WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_GROUP | WS_TABSTOP)
@@ -57,7 +45,7 @@ index 9d58a56..4f24ee7 100644
  
  #define max(a, b) (((a) > (b)) ? (a) : (b))
  #define min(a, b) (((a) > (b)) ? (b) : (a))
-@@ -1613,6 +1615,82 @@ rdp_subsurface_owner_id(struct weston_surface *surface, struct weston_surface *o
+@@ -1613,6 +1615,82 @@
  	return RDP_RAIL_DESKTOP_WINDOW_ID;
  }
  
@@ -140,7 +128,7 @@ index 9d58a56..4f24ee7 100644
  static void
  rdp_rail_create_window(struct wl_listener *listener, void *data)
  {
-@@ -1793,8 +1871,9 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+@@ -1793,8 +1871,9 @@
  	window_order_info.windowId = window_id;
  
  	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_STYLE;
@@ -152,7 +140,7 @@ index 9d58a56..4f24ee7 100644
  
  	window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_OWNER;
  	if (owner_state) {
-@@ -1880,6 +1959,8 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
+@@ -1880,6 +1959,8 @@
  	rail_state->window_margin_right = window_margin_right;
  	rail_state->window_margin_bottom = window_margin_bottom;
  	rail_state->isWindowCreated = TRUE;
@@ -161,7 +149,7 @@ index 9d58a56..4f24ee7 100644
  	rail_state->get_label = (void *)-1; /* label to be re-checked at update. */
  	rail_state->taskbarButton = window_state_order.TaskbarButton;
  	assert(window_state_order.showState == WINDOW_HIDE);
-@@ -2421,6 +2502,10 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2421,6 +2502,10 @@
  		rail_state->output_scale = output_scale;
  	}
  
@@ -172,7 +160,7 @@ index 9d58a56..4f24ee7 100644
  	/* Adjust the Windows size and position on the screen */
  	if (rail_state->clientPos.x != newClientPos.x ||
  	    rail_state->clientPos.y != newClientPos.y ||
-@@ -2428,6 +2513,8 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2428,6 +2513,8 @@
  	    rail_state->clientPos.height != newClientPos.height ||
  	    rail_state->showState != rail_state->showState_requested ||
  	    rail_state->get_label != surface->get_label ||
@@ -181,7 +169,7 @@ index 9d58a56..4f24ee7 100644
  	    rail_state->forceUpdateWindowState) {
    		window_order_info.windowId = window_id;
  		window_order_info.fieldFlags =
-@@ -2440,9 +2527,6 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2440,9 +2527,6 @@
  					  rdp_showstate_to_string(rail_state->showState_requested));
  			/* if exiting fullscreen, restore window style to normal style */
  			if (rail_state->showState == RDP_WINDOW_SHOW_FULLSCREEN) {
@@ -191,7 +179,7 @@ index 9d58a56..4f24ee7 100644
  				/* force update window geometry */
  				rail_state->forceUpdateWindowState = true;
  			}
-@@ -2467,9 +2551,6 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2467,9 +2551,6 @@
  			case RDP_WINDOW_SHOW_FULLSCREEN:
  				/* fullscreen is treat as normal window at Window's client */
  				window_state_order.showState = WINDOW_SHOW;
@@ -201,11 +189,10 @@ index 9d58a56..4f24ee7 100644
  				/* force update window geometry */
  				rail_state->forceUpdateWindowState = true;
  				break;
-@@ -2479,12 +2560,21 @@ rdp_rail_update_window(struct weston_surface *surface,
- 			rail_state->showState = rail_state->showState_requested;
+@@ -2480,11 +2561,20 @@
  		}
  
-+		if (rail_state->forceUpdateWindowState ||
+ 		if (rail_state->forceUpdateWindowState ||
 +		    rail_state->style != new_style ||
 +		    rail_state->extendedStyle != new_extended_style) {
 +			window_order_info.fieldFlags |= WINDOW_ORDER_FIELD_STYLE;
@@ -215,7 +202,7 @@ index 9d58a56..4f24ee7 100644
 +			rail_state->extendedStyle = new_extended_style;
 +		}
 +
- 		if (rail_state->forceUpdateWindowState ||
++		if (rail_state->forceUpdateWindowState ||
  		    rail_state->get_label != surface->get_label) {
  			window_order_info.fieldFlags |=
  				WINDOW_ORDER_FIELD_TASKBAR_BUTTON;
@@ -225,7 +212,7 @@ index 9d58a56..4f24ee7 100644
  				window_state_order.TaskbarButton = 1;
  			else
  				window_state_order.TaskbarButton = 0;
-@@ -2625,7 +2715,8 @@ rdp_rail_update_window(struct weston_surface *surface,
+@@ -2625,7 +2715,8 @@
  				if ((window_order_info.fieldFlags & WINDOW_ORDER_FIELD_TASKBAR_BUTTON) == 0) {
  					window_order_info.fieldFlags |=
  						WINDOW_ORDER_FIELD_TASKBAR_BUTTON;
@@ -235,7 +222,7 @@ index 9d58a56..4f24ee7 100644
  				}
  				if ((window_order_info.fieldFlags & WINDOW_ORDER_FIELD_SHOW) == 0) {
  					window_order_info.fieldFlags |=
-@@ -3185,7 +3276,11 @@ rdp_rail_sync_window_zorder(struct weston_compositor *compositor)
+@@ -3185,7 +3276,11 @@
  			windowIdArray[iCurrent++] = id;
  	}
  	assert(iCurrent <= numWindowId);
@@ -248,7 +235,7 @@ index 9d58a56..4f24ee7 100644
  		(!iCurrent || !memcmp(peer_ctx->stack_ids, windowIdArray, iCurrent * sizeof *windowIdArray))) {
  		free(windowIdArray);
  		return;
-@@ -3193,15 +3288,16 @@ rdp_rail_sync_window_zorder(struct weston_compositor *compositor)
+@@ -3193,15 +3288,16 @@
  	free(peer_ctx->stack_ids);
  	peer_ctx->stack_ids = windowIdArray;
  	peer_ctx->stack_count = iCurrent;
@@ -268,7 +255,7 @@ index 9d58a56..4f24ee7 100644
  		monitored_desktop_order.numWindowIds = iCurrent;
  		monitored_desktop_order.windowIds = windowIdArray;
  
-@@ -4210,6 +4306,7 @@ rdp_rail_peer_context_free(freerdp_peer *client, RdpPeerContext *context)
+@@ -4210,6 +4306,7 @@
  	free(context->stack_ids);
  	context->stack_ids = NULL;
  	context->stack_count = 0;
@@ -277,10 +264,7 @@ index 9d58a56..4f24ee7 100644
  	rail_ctx = context->rail_server_context;
  	gfx_ctx = context->rail_grfx_server_context;
 diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
-index 79f02ba..6a2f4cb 100644
---- a/weston/rdprail-shell/shell.c
-+++ b/weston/rdprail-shell/shell.c
-@@ -2853,6 +2853,7 @@ desktop_surface_removed(struct weston_desktop_surface *desktop_surface,
+@@ -2853,6 +2853,7 @@
  
  	weston_desktop_surface_set_user_data(shsurf->desktop_surface, NULL);
  	shsurf->desktop_surface = NULL;
@@ -289,10 +273,7 @@ index 79f02ba..6a2f4cb 100644
  	if (weston_view_is_mapped(shsurf->view) &&
  	    shsurf->shell->win_close_animation_type == ANIMATION_FADE) {
 diff --git a/weston/shared/xcb-xwayland.c b/weston/shared/xcb-xwayland.c
-index 260dd52..de4e1ce 100644
---- a/weston/shared/xcb-xwayland.c
-+++ b/weston/shared/xcb-xwayland.c
-@@ -87,6 +87,7 @@ x11_get_atoms(xcb_connection_t *connection, struct atom_x11 *atom)
+@@ -87,6 +87,7 @@
  		{ "_NET_WM_STATE_MAXIMIZED_VERT", 	F(net_wm_state_maximized_vert) },
  		{ "_NET_WM_STATE_MAXIMIZED_HORZ", 	F(net_wm_state_maximized_horz) },
  		{ "_NET_WM_STATE_FULLSCREEN", 		F(net_wm_state_fullscreen) },
@@ -301,10 +282,7 @@ index 260dd52..de4e1ce 100644
  		{ "_NET_WM_ICON_NAME", 			F(net_wm_icon_name) },
  		{ "_NET_WM_DESKTOP", 			F(net_wm_desktop) },
 diff --git a/weston/shared/xcb-xwayland.h b/weston/shared/xcb-xwayland.h
-index f1044eb..fc0498f 100644
---- a/weston/shared/xcb-xwayland.h
-+++ b/weston/shared/xcb-xwayland.h
-@@ -49,6 +49,7 @@ struct atom_x11 {
+@@ -49,6 +49,7 @@
  	xcb_atom_t		 net_wm_state_maximized_vert;
  	xcb_atom_t		 net_wm_state_maximized_horz;
  	xcb_atom_t		 net_wm_state_fullscreen;
@@ -313,10 +291,7 @@ index f1044eb..fc0498f 100644
  	xcb_atom_t		 net_wm_icon_name;
  	xcb_atom_t		 net_wm_desktop;
 diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
-index 7af9b40..8bb3cb6 100644
---- a/weston/xwayland/window-manager.c
-+++ b/weston/xwayland/window-manager.c
-@@ -179,6 +179,7 @@ struct weston_wm_window {
+@@ -179,6 +179,7 @@
  	int delete_window;
  	int maximized_vert;
  	int maximized_horz;
@@ -324,7 +299,7 @@ index 7af9b40..8bb3cb6 100644
  	int take_focus;
  	struct wm_size_hints size_hints;
  	struct motif_wm_hints motif_hints;
-@@ -620,6 +621,7 @@ weston_wm_window_read_properties(struct weston_wm_window *window)
+@@ -620,6 +621,7 @@
  			break;
  		case TYPE_NET_WM_STATE:
  			window->fullscreen = 0;
@@ -332,7 +307,7 @@ index 7af9b40..8bb3cb6 100644
  			atom = xcb_get_property_value(reply);
  			for (i = 0; i < reply->value_len; i++) {
  				if (atom[i] == wm->atom.net_wm_state_fullscreen)
-@@ -628,6 +630,13 @@ weston_wm_window_read_properties(struct weston_wm_window *window)
+@@ -628,6 +630,13 @@
  					window->maximized_vert = 1;
  				if (atom[i] == wm->atom.net_wm_state_maximized_horz)
  					window->maximized_horz = 1;
@@ -346,7 +321,7 @@ index 7af9b40..8bb3cb6 100644
  			}
  			break;
  		case TYPE_MOTIF_WM_HINTS:
-@@ -1236,7 +1245,7 @@ static void
+@@ -1236,7 +1245,7 @@
  weston_wm_window_set_net_wm_state(struct weston_wm_window *window)
  {
  	struct weston_wm *wm = window->wm;
@@ -355,7 +330,7 @@ index 7af9b40..8bb3cb6 100644
  	int i;
  
  	i = 0;
-@@ -1246,6 +1255,8 @@ weston_wm_window_set_net_wm_state(struct weston_wm_window *window)
+@@ -1246,6 +1255,8 @@
  		property[i++] = wm->atom.net_wm_state_maximized_vert;
  	if (window->maximized_horz)
  		property[i++] = wm->atom.net_wm_state_maximized_horz;
@@ -364,10 +339,12 @@ index 7af9b40..8bb3cb6 100644
  
  	xcb_change_property(wm->conn,
  			    XCB_PROP_MODE_REPLACE,
-@@ -2178,6 +2189,16 @@ weston_wm_window_handle_state(struct weston_wm_window *window,
+@@ -2176,6 +2187,16 @@
+ 				else
+ 					weston_wm_window_set_toplevel(window);
  			}
- 		}
- 	}
++		}
++	}
 +
 +	if ((property1 == wm->atom.net_wm_state_above ||
 +	     property2 == wm->atom.net_wm_state_above) &&
@@ -376,12 +353,10 @@ index 7af9b40..8bb3cb6 100644
 +		if (window->surface) {
 +			window->surface->always_on_top = window->above;
 +			weston_compositor_schedule_repaint(window->surface->compositor);
-+		}
-+	}
+ 		}
+ 	}
  }
- 
- static void
-@@ -3740,6 +3761,7 @@ xserver_map_shell_surface(struct weston_wm_window *window,
+@@ -3740,6 +3761,7 @@
  		wl_list_remove(&window->surface_destroy_listener.link);
  
  	window->surface = surface;
