@@ -1,4 +1,4 @@
-Subject: [PATCH] Prevent non-activatable RAIL windows from stealing focus
+Subject: [PATCH] Prevent non-activatable RAIL windows from stealing focus and fix stub ShapeInput
 
 Mark non-activatable RAIL surfaces (override-redirect X11 windows,
 inactive X11 window types, popups, subsurfaces, and the focus proxy)
@@ -7,7 +7,15 @@ _NET_WM_STATE_ABOVE is set on X11) and select MonitoredDesktop
 activeWindowId from Weston keyboard focus and activatable windows
 instead of blindly choosing the topmost layer view.
 
+Also clear the (0,0,1,1) ShapeInput stub set by Electron/Chromium
+setIgnoreMouseEvents(true, { forward: true }) on larger override-redirect
+X11 windows so pointer motion reaches them under Xwayland and context
+menus/clicks work while preserving empty (0-rectangle) click-through
+shapes.
+
 diff --git a/weston/include/libweston/backend-rdp.h b/weston/include/libweston/backend-rdp.h
+--- weston-base/weston/include/libweston/backend-rdp.h
++++ weston-new/weston/include/libweston/backend-rdp.h
 @@ -288,6 +288,8 @@
  	struct wl_listener unmap_listener;
  	struct wl_list owner_link;
@@ -18,6 +26,8 @@ diff --git a/weston/include/libweston/backend-rdp.h b/weston/include/libweston/b
  
  
 diff --git a/weston/include/libweston/libweston.h b/weston/include/libweston/libweston.h
+--- weston-base/weston/include/libweston/libweston.h
++++ weston-new/weston/include/libweston/libweston.h
 @@ -2056,6 +2056,7 @@
  	int32_t width, height;
  	int32_t ref_count;
@@ -27,6 +37,8 @@ diff --git a/weston/include/libweston/libweston.h b/weston/include/libweston/lib
  	/* Not for long-term storage.  This exists for book-keeping while
  	 * iterating over surfaces and views
 diff --git a/weston/libweston/backend-rdp/rdp.h b/weston/libweston/backend-rdp/rdp.h
+--- weston-base/weston/libweston/backend-rdp/rdp.h
++++ weston-new/weston/libweston/backend-rdp/rdp.h
 @@ -316,6 +316,7 @@
  	bool is_window_zorder_dirty;
  	uint32_t *stack_ids;
@@ -36,6 +48,8 @@ diff --git a/weston/libweston/backend-rdp/rdp.h b/weston/libweston/backend-rdp/r
  
  	bool mouseButtonSwap;
 diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-rdp/rdprail.c
+--- weston-base/weston/libweston/backend-rdp/rdprail.c
++++ weston-new/weston/libweston/backend-rdp/rdprail.c
 @@ -51,6 +51,8 @@
  
  #define RAIL_WINDOW_FULLSCREEN_STYLE (WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_GROUP | WS_TABSTOP)
@@ -264,6 +278,8 @@ diff --git a/weston/libweston/backend-rdp/rdprail.c b/weston/libweston/backend-r
  	rail_ctx = context->rail_server_context;
  	gfx_ctx = context->rail_grfx_server_context;
 diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
+--- weston-base/weston/rdprail-shell/shell.c
++++ weston-new/weston/rdprail-shell/shell.c
 @@ -2853,6 +2853,7 @@
  
  	weston_desktop_surface_set_user_data(shsurf->desktop_surface, NULL);
@@ -273,6 +289,8 @@ diff --git a/weston/rdprail-shell/shell.c b/weston/rdprail-shell/shell.c
  	if (weston_view_is_mapped(shsurf->view) &&
  	    shsurf->shell->win_close_animation_type == ANIMATION_FADE) {
 diff --git a/weston/shared/xcb-xwayland.c b/weston/shared/xcb-xwayland.c
+--- weston-base/weston/shared/xcb-xwayland.c
++++ weston-new/weston/shared/xcb-xwayland.c
 @@ -87,6 +87,7 @@
  		{ "_NET_WM_STATE_MAXIMIZED_VERT", 	F(net_wm_state_maximized_vert) },
  		{ "_NET_WM_STATE_MAXIMIZED_HORZ", 	F(net_wm_state_maximized_horz) },
@@ -282,6 +300,8 @@ diff --git a/weston/shared/xcb-xwayland.c b/weston/shared/xcb-xwayland.c
  		{ "_NET_WM_ICON_NAME", 			F(net_wm_icon_name) },
  		{ "_NET_WM_DESKTOP", 			F(net_wm_desktop) },
 diff --git a/weston/shared/xcb-xwayland.h b/weston/shared/xcb-xwayland.h
+--- weston-base/weston/shared/xcb-xwayland.h
++++ weston-new/weston/shared/xcb-xwayland.h
 @@ -49,6 +49,7 @@
  	xcb_atom_t		 net_wm_state_maximized_vert;
  	xcb_atom_t		 net_wm_state_maximized_horz;
@@ -291,6 +311,8 @@ diff --git a/weston/shared/xcb-xwayland.h b/weston/shared/xcb-xwayland.h
  	xcb_atom_t		 net_wm_icon_name;
  	xcb_atom_t		 net_wm_desktop;
 diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
+--- weston-base/weston/xwayland/window-manager.c
++++ weston-new/weston/xwayland/window-manager.c
 @@ -179,6 +179,7 @@
  	int delete_window;
  	int maximized_vert;
@@ -321,7 +343,72 @@ diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
  			}
  			break;
  		case TYPE_MOTIF_WM_HINTS:
-@@ -1236,7 +1245,7 @@
+@@ -985,6 +994,44 @@
+ 	return (id & ~setup->resource_id_mask) == setup->resource_id_base;
+ }
+ 
++/* Electron/Chromium implements setIgnoreMouseEvents(true, { forward: true })
++ * on X11 by installing a (0,0,1,1) ShapeInput stub and relying on global
++ * pointer polling to re-enable input over opaque pixels. Under Xwayland, an
++ * unhit surface receives no pointer motion when outside other X11 windows, so
++ * polling never updates and right-clicks/hovers are dropped. Clear the 1x1
++ * stub on larger override-redirect windows while leaving truly empty (0-rect)
++ * click-through shapes intact. */
++static void
++weston_wm_clear_stub_input_shape(struct weston_wm *wm,
++				 struct weston_wm_window *window)
++{
++	xcb_shape_get_rectangles_cookie_t cookie;
++	xcb_shape_get_rectangles_reply_t *reply;
++	xcb_rectangle_t *rects;
++	int len;
++
++	if (!wm->shape || !wm->shape->present ||
++	    !window->override_redirect ||
++	    window->width <= 1 || window->height <= 1)
++		return;
++
++	cookie = xcb_shape_get_rectangles(wm->conn, window->id,
++					  XCB_SHAPE_SK_INPUT);
++	reply = xcb_shape_get_rectangles_reply(wm->conn, cookie, NULL);
++	if (!reply)
++		return;
++
++	len = xcb_shape_get_rectangles_rectangles_length(reply);
++	rects = xcb_shape_get_rectangles_rectangles(reply);
++	if (len == 1 && rects[0].x == 0 && rects[0].y == 0 &&
++	    rects[0].width == 1 && rects[0].height == 1) {
++		xcb_shape_mask(wm->conn, XCB_SHAPE_SO_SET,
++			       XCB_SHAPE_SK_INPUT, window->id,
++			       0, 0, XCB_NONE);
++	}
++	free(reply);
++}
++
+ static void
+ weston_wm_handle_configure_notify(struct weston_wm *wm, xcb_generic_event_t *event)
+ {
+@@ -1008,12 +1055,19 @@
+ 	window->pos_dirty = false;
+ 
+ 	if (window->override_redirect) {
++		int old_width = window->width;
++		int old_height = window->height;
++
+ 		window->width = configure_notify->width;
+ 		window->height = configure_notify->height;
+ 		if (window->frame)
+ 			frame_resize_inside(window->frame,
+ 					    window->width, window->height);
+ 
++		if ((old_width <= 1 || old_height <= 1) &&
++		    window->width > 1 && window->height > 1)
++			weston_wm_clear_stub_input_shape(wm, window);
++
+ 		/* We should check if shsurf has been created because sometimes
+ 		 * there are races
+ 		 * (configure_notify is sent before xserver_map_surface) */
+@@ -1236,7 +1290,7 @@
  weston_wm_window_set_net_wm_state(struct weston_wm_window *window)
  {
  	struct weston_wm *wm = window->wm;
@@ -330,7 +417,7 @@ diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
  	int i;
  
  	i = 0;
-@@ -1246,6 +1255,8 @@
+@@ -1246,6 +1300,8 @@
  		property[i++] = wm->atom.net_wm_state_maximized_vert;
  	if (window->maximized_horz)
  		property[i++] = wm->atom.net_wm_state_maximized_horz;
@@ -339,12 +426,19 @@ diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
  
  	xcb_change_property(wm->conn,
  			    XCB_PROP_MODE_REPLACE,
-@@ -2176,6 +2187,16 @@
- 				else
- 					weston_wm_window_set_toplevel(window);
+@@ -1847,6 +1903,8 @@
+ 	values[0] = XCB_EVENT_MASK_PROPERTY_CHANGE |
+ 	            XCB_EVENT_MASK_FOCUS_CHANGE;
+ 	xcb_change_window_attributes(wm->conn, id, XCB_CW_EVENT_MASK, values);
++	if (override && wm->shape && wm->shape->present)
++		xcb_shape_select_input(wm->conn, id, 1);
+ 
+ 	window->wm = wm;
+ 	window->id = id;
+@@ -2178,6 +2236,16 @@
  			}
-+		}
-+	}
+ 		}
+ 	}
 +
 +	if ((property1 == wm->atom.net_wm_state_above ||
 +	     property2 == wm->atom.net_wm_state_above) &&
@@ -353,10 +447,82 @@ diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
 +		if (window->surface) {
 +			window->surface->always_on_top = window->above;
 +			weston_compositor_schedule_repaint(window->surface->compositor);
- 		}
- 	}
++		}
++	}
  }
-@@ -3740,6 +3761,7 @@
+ 
+ static void
+@@ -2699,6 +2767,23 @@
+ 		weston_wm_send_focus_window(wm, wm->focus_window);
+ }
+ 
++static void
++weston_wm_handle_shape_notify(struct weston_wm *wm, xcb_generic_event_t *event)
++{
++	xcb_shape_notify_event_t *sn = (xcb_shape_notify_event_t *)event;
++	struct weston_wm_window *window;
++
++	if (sn->shape_kind != XCB_SHAPE_SK_INPUT || !sn->shaped)
++		return;
++	if (sn->extents_x != 0 || sn->extents_y != 0 ||
++	    sn->extents_width > 1 || sn->extents_height > 1)
++		return;
++	if (!wm_lookup_window(wm, sn->affected_window, &window))
++		return;
++
++	weston_wm_clear_stub_input_shape(wm, window);
++}
++
+ static int
+ weston_wm_handle_event(int fd, uint32_t mask, void *data)
+ {
+@@ -2769,6 +2854,11 @@
+ 		case XCB_FOCUS_IN:
+ 			weston_wm_handle_focus_in(wm, event);
+ 			break;
++		default:
++			if (wm->shape && wm->shape->present &&
++			    EVENT_TYPE(event) == wm->shape->first_event + XCB_SHAPE_NOTIFY)
++				weston_wm_handle_shape_notify(wm, event);
++			break;
+ 		}
+ 
+ 		free(event);
+@@ -2830,6 +2920,7 @@
+ 
+ 	xcb_prefetch_extension_data (wm->conn, &xcb_xfixes_id);
+ 	xcb_prefetch_extension_data (wm->conn, &xcb_composite_id);
++	xcb_prefetch_extension_data (wm->conn, &xcb_shape_id);
+ 
+ 	formats_cookie = xcb_render_query_pict_formats(wm->conn);
+ 
+@@ -2838,6 +2929,17 @@
+ 	if (!wm->xfixes || !wm->xfixes->present)
+ 		weston_log("xfixes not available\n");
+ 
++	wm->shape = xcb_get_extension_data(wm->conn, &xcb_shape_id);
++	if (!wm->shape || !wm->shape->present) {
++		weston_log("shape extension not available\n");
++	} else {
++		xcb_shape_query_version_cookie_t shape_cookie =
++			xcb_shape_query_version(wm->conn);
++		xcb_shape_query_version_reply_t *shape_reply =
++			xcb_shape_query_version_reply(wm->conn, shape_cookie, NULL);
++		free(shape_reply);
++	}
++
+ 	xfixes_cookie = xcb_xfixes_query_version(wm->conn,
+ 						 XCB_XFIXES_MAJOR_VERSION,
+ 						 XCB_XFIXES_MINOR_VERSION);
+@@ -3732,6 +3834,7 @@
+ 	 * wl_surface, so better ensure we get the window type right.
+ 	 */
+ 	weston_wm_window_read_properties(window);
++	weston_wm_clear_stub_input_shape(wm, window);
+ 
+ 	/* A weston_wm_window may have many different surfaces assigned
+ 	 * throughout its life, so we must make sure to remove the listener
+@@ -3740,6 +3843,7 @@
  		wl_list_remove(&window->surface_destroy_listener.link);
  
  	window->surface = surface;
@@ -364,3 +530,22 @@ diff --git a/weston/xwayland/window-manager.c b/weston/xwayland/window-manager.c
  	window->surface_destroy_listener.notify = surface_destroy;
  	wl_signal_add(&window->surface->destroy_signal,
  		      &window->surface_destroy_listener);
+diff --git a/weston/xwayland/xwayland.h b/weston/xwayland/xwayland.h
+--- weston-base/weston/xwayland/xwayland.h
++++ weston-new/weston/xwayland/xwayland.h
+@@ -28,6 +28,7 @@
+ #include <xcb/xcb.h>
+ #include <xcb/xfixes.h>
+ #include <xcb/composite.h>
++#include <xcb/shape.h>
+ #include <cairo/cairo-xcb.h>
+ 
+ #include <libweston/libweston.h>
+@@ -57,6 +58,7 @@
+ struct weston_wm {
+ 	xcb_connection_t *conn;
+ 	const xcb_query_extension_reply_t *xfixes;
++	const xcb_query_extension_reply_t *shape;
+ 	struct wl_event_source *source;
+ 	xcb_screen_t *screen;
+ 	struct hash_table *window_hash;
