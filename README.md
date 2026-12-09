@@ -16,7 +16,7 @@ DEBIAN_SECURITY_MIRROR=http://mirrors.cernet.edu.cn/debian-security \
 ./scripts/build-all.sh
 ```
 
-For available environment variables, see [build-options] for details.
+For available environment variables, see [here](docs/build-options.md#build-settings) for details.
 
 No sibling `upstream/` checkout, prebuilt rootfs, host Go installation, or
 `sudo` is required. VHD conversion uses hcsshim's `tar2ext4` v0.13.0 and
@@ -36,8 +36,11 @@ No sibling `upstream/` checkout, prebuilt rootfs, host Go installation, or
 
 To verify Windows integration, boot the VHD on a Windows/WSL host and open an
 X11 or Wayland application. Check that its window appears, updates, and
-receives input. See the [interop-audit] and [new-feature-audit].
+receives input. See [here](docs/02-interop-audit.md) and [here](docs/02-interop-audit-new.md).
 
-[build-options]: docs/build-options.md#build-settings
-[interop-audit]: docs/02-interop-audit.md
-[new-feature-audit]: docs/02-interop-audit-new.md
+## Debugging
+
+You can debug graphical behavior even though host machine is headless. We've
+prepared an [example](docs/docker-debug-environment.md) to help you quickly get
+started. You can even control in-container GUI apps like a human, explore by 
+yourself when needed.
