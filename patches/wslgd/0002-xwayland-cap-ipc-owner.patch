@@ -1,0 +1,24 @@
+--- base/WSLGd/main.cpp	2026-12-10 17:22:58.086572672 +0800
++++ new/WSLGd/main.cpp	2026-12-10 17:22:58.086572672 +0800
+@@ -429,7 +429,10 @@
+     westonArgs += westonLoggerOption;
+ 
+     // Launch weston.
+-    // N.B. Additional capabilities are needed to setns to the mount namespace of the user distro.
++    // N.B. Additional capabilities are needed to setns to the mount namespace of the user distro,
++    // and CAP_IPC_OWNER is needed so Xwayland (running as uid 1000) can shmat() 0600 SysV SHM
++    // segments created by non-1000 user-distro UIDs (Xwayland's shm_access() still enforces
++    // per-client UID ownership checks).
+     monitor.LaunchProcess(std::vector<std::string>{
+                 "/usr/bin/sh",
+                 "-c",
+@@ -438,7 +441,8 @@
+             std::vector<cap_value_t>{
+                 CAP_SYS_ADMIN,
+                 CAP_SYS_CHROOT,
+-                CAP_SYS_PTRACE
++                CAP_SYS_PTRACE,
++                CAP_IPC_OWNER
+             },
+             std::vector<std::string>{
+                 std::move(socketEnvString),

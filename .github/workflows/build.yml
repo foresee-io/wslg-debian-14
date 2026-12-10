@@ -1,0 +1,61 @@
+name: Build WSLg VHDs
+
+on:
+  workflow_call:
+    outputs:
+      commit:
+        description: The commit that was built
+        value: ${{ jobs.build.outputs.commit }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            machine: Advanced Micro Devices X86-64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: AArch64
+    name: Build ${{ matrix.arch }}
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      WSLG_ARCH: ${{ matrix.arch }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the system distro
+        run: ./scripts/build-all.sh
+      - name: Verify the architecture inside the VHD
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          debugfs -R "dump /usr/bin/WSLGd $RUNNER_TEMP/WSLGd" "build/artifacts/system_${WSLG_ARCH}.vhd"
+          actual=$(readelf -h "$RUNNER_TEMP/WSLGd" | sed -n 's/^ *Machine: *//p')
+          echo "Expected $EXPECTED_MACHINE, found $actual"
+          [[ $actual == "$EXPECTED_MACHINE" ]]
+      - name: Compress the VHD
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build/artifacts
+          zip -9 "system_${WSLG_ARCH}.vhd.zip" "system_${WSLG_ARCH}.vhd"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: system_${{ matrix.arch }}
+          path: build/artifacts/system_${{ matrix.arch }}.vhd.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3

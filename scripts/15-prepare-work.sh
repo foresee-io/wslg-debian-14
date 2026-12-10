@@ -28,9 +28,9 @@ for p in /src/patches/freerdp/*.patch; do
     patch --batch --forward -p1 -d work/freerdp --no-backup-if-mismatch -s < "$p"
 done
 echo "== pulseaudio =="
-apply "src/pulseaudio-17.0+dfsg1" work/pulseaudio /src/patches/pulseaudio/0001-wslg-rdp-modules.patch
+apply "src/pulseaudio-17.0+dfsg1" work/pulseaudio /src/patches/pulseaudio/*.patch
 echo "== WSLGd =="
-apply /src/third_party/wslg/WSLGd work/WSLGd /src/patches/wslgd/0001-winpr3-keysize.patch
+apply /src/third_party/wslg/WSLGd work/WSLGd /src/patches/wslgd/*.patch
 echo "== rdpapplist =="
 apply /src/third_party/wslg/rdpapplist work/rdpapplist
 echo "work trees ready"

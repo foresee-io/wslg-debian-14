@@ -1,0 +1,133 @@
+Subject: [PATCH] Fix RDP sink latency reporting, range clamping, and render pacing
+
+Report monotonic render-clock latency ((int64_t)u->timestamp - (int64_t)now)
+for PA_SINK_MESSAGE_GET_LATENCY instead of querying historical RDP ack
+latency via get_latency(). The previous 0 -> ~85 ms step jump on stream
+start and after IDLE/SUSPENDED resets poisoned PulseAudio 17's pa_smoother_2
+clock drift estimator, causing players that interpolate stream timing (such as
+VLC) to hit repeated buffer flushes and silence insertions.
+
+Also set pa_sink_set_latency_range() to 5 ms - 50 ms before pa_sink_put()
+(avoiding the default 10 s max_latency when idle), clamp process_render()
+request size to the remaining requested latency and max_request budget, move
+reset_latency() into sink_set_state_in_io_thread() (skipping when u->fd < 0),
+and remove the unused get_latency() helper.
+
+--- base/pulseaudio/src/modules/rdp/module-rdp-sink.c	2026-12-10 18:11:17.669421217 +0800
++++ new/pulseaudio/src/modules/rdp/module-rdp-sink.c	2026-12-10 18:11:17.669421217 +0800
+@@ -77,6 +77,8 @@
+ 
+ #define DEFAULT_SINK_NAME "RDP Sink"
+ #define BLOCK_USEC 10000
++#define MIN_LATENCY_USEC (5 * PA_USEC_PER_MSEC)
++#define MAX_LATENCY_USEC (50 * PA_USEC_PER_MSEC)
+ 
+ #define RDP_SINK_INTERFACE_VERSION 1
+ 
+@@ -201,29 +203,10 @@
+     return 0;
+ }
+ 
+-static uint32_t get_latency(struct userdata *u) {
+-    rdp_audio_cmd_header header;
+-    uint32_t latency;
+-    int bytes;
+-
+-    if (open_socket(u) < 0) {
+-        return 0;
+-    }
+-
+-    header.cmd = RDP_AUDIO_CMD_GET_LATENCY;
+-    lsend(u->fd, (char*)&header, sizeof(header));
+-
+-    bytes = read(u->fd, &latency, sizeof(latency));
+-    if (bytes != sizeof(latency)) {
+-        return 0;
+-    }
+-    return latency;
+-}
+-
+ static void reset_latency(struct userdata *u) {
+     rdp_audio_cmd_header header;
+ 
+-    if (open_socket(u) < 0) {
++    if (u->fd < 0) {
+         return;
+     }
+ 
+@@ -299,27 +282,15 @@
+                             int64_t offset, pa_memchunk *chunk) {
+ 
+     struct userdata *u = PA_SINK(o)->userdata;
+-    uint32_t latency;
+ 
+     pa_log_debug("sink_process_msg: %s", SinkMsgToString(code));
+ 
+     switch (code) {
+-        case PA_SINK_MESSAGE_GET_LATENCY:
+-            latency = get_latency(u);
+-            *((pa_usec_t*) data) = (pa_usec_t)latency;
+-            pa_log_debug("Current Latency: %d us", latency);
++        case PA_SINK_MESSAGE_GET_LATENCY: {
++            pa_usec_t now = pa_rtclock_now();
++            *((int64_t*) data) = (int64_t)u->timestamp - (int64_t)now;
+             return 0;
+-        
+-        case PA_SINK_MESSAGE_SET_STATE:
+-            switch (*(int*)(data))
+-            {
+-                case PA_SINK_IDLE:
+-                case PA_SINK_SUSPENDED:
+-                    reset_latency(u);
+-                    pa_log_debug("Reset latency");
+-                    break;
+-            }
+-            break;
++        }
+     }
+ 
+     return pa_sink_process_msg(o, code, data, offset, chunk);
+@@ -327,8 +298,12 @@
+ 
+ static int sink_set_state_in_io_thread(pa_sink *sink, pa_sink_state_t state, pa_suspend_cause_t cause) {
+     struct userdata *u = sink->userdata;
+-    if (!PA_SINK_IS_OPENED(sink->thread_info.state) && PA_SINK_IS_OPENED(state))
++    if (!PA_SINK_IS_OPENED(sink->thread_info.state) && PA_SINK_IS_OPENED(state)) {
+         u->timestamp = pa_rtclock_now();
++    } else if (state == PA_SINK_IDLE || state == PA_SINK_SUSPENDED) {
++        reset_latency(u);
++        pa_log_debug("Reset latency");
++    }
+     return 0;
+ }
+ 
+@@ -351,13 +326,17 @@
+ 
+ static void process_render(struct userdata *u, pa_usec_t now) {
+     pa_memchunk chunk;
+-    int request_bytes;
++    size_t frame_size = pa_frame_size(&u->sink->sample_spec);
++    size_t rendered = 0;
+ 
+     pa_assert(u);
+-    size_t rendered = 0;
+     while (u->timestamp < now + u->requested_latency && rendered < u->sink->thread_info.max_request) {
+-        request_bytes = u->sink->thread_info.max_request;
+-        request_bytes = MIN(request_bytes, 16 * 1024);
++        size_t remaining_bytes = pa_usec_to_bytes(now + u->requested_latency - u->timestamp, &u->sink->sample_spec);
++        size_t max_left = u->sink->thread_info.max_request - rendered;
++        size_t request_bytes = PA_MIN(remaining_bytes, max_left);
++        request_bytes = PA_MIN(request_bytes, 16 * 1024);
++        if (request_bytes < frame_size)
++            break;
+         pa_sink_render(u->sink, request_bytes, &chunk);
+         if (u->sink->thread_info.state == PA_SINK_RUNNING) {
+             data_send(u, &chunk);
+@@ -488,6 +467,7 @@
+         goto fail;
+     }
+ 
++    pa_sink_set_latency_range(u->sink, MIN_LATENCY_USEC, MAX_LATENCY_USEC);
+     pa_sink_put(u->sink);
+ 
+     pa_modargs_free(ma);
